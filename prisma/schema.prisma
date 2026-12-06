@@ -42,6 +42,7 @@ model User {
   defaultAddress String?
   fcmTokens      FcmToken[]
   orders         Order[]           @relation("CustomerOrders")
+  captain        Captain?
   favoriteCaptains FavoriteCaptain[]
   createdAt      DateTime          @default(now())
   updatedAt      DateTime          @updatedAt
@@ -57,6 +58,7 @@ model Store {
   rating        Float      @default(0.0)
   scenarios     Scenario[] @relation("StoreScenarios")
   products      Product[]
+  orders        Order[]
   createdAt     DateTime   @default(now())
   updatedAt     DateTime   @updatedAt
 }
@@ -82,6 +84,7 @@ model Order {
   customerId          String
   customer            User        @relation("CustomerOrders", fields: [customerId], references: [id])
   storeId             String
+  store               Store       @relation(fields: [storeId], references: [id])
   captainId           String?
   captain             Captain?    @relation(fields: [captainId], references: [id])
   status              OrderStatus @default(PENDING)
