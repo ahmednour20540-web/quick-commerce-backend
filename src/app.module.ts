@@ -5,6 +5,7 @@ import { FirebaseModule } from './firebase/firebase.module';
 import { AuthModule } from './modules/iam/auth/auth.module';
 import { ScenariosModule } from './modules/scenarios/scenarios.module';
 import { StoresModule } from './modules/stores/stores.module';
+import { ProductsModule } from './modules/products/products.module';
 
 @Module({
   imports: [
@@ -13,7 +14,8 @@ import { StoresModule } from './modules/stores/stores.module';
     FirebaseModule,
     AuthModule,
     ScenariosModule,
-    StoresModule, // ضفنا موديول المتاجر هنا
+    StoresModule,
+    ProductsModule, // ضفنا موديول المنتجات هنا
   ],
 })
 export class AppModule {}
