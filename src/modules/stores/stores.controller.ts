@@ -1,4 +1,4 @@
-import { Controller, Get, Param, Query } from '@nestjs/common';
+import { Controller, Get, Post, Param, Query } from '@nestjs/common';
 import { StoresService } from './stores.service';
 
 @Controller('stores')
@@ -20,5 +20,11 @@ export class StoresController {
   @Get(':id')
   async findOne(@Param('id') id: string) {
     return this.storesService.findOne(id);
+  }
+
+  // زرار مؤقت للاختبار (هنمسحه بعد ما نخلص)
+  @Post('seed')
+  async seed() {
+    return this.storesService.seedStore();
   }
 }
