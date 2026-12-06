@@ -1,6 +1,5 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
-import { Prisma } from '@prisma/client';
 
 @Injectable()
 export class StoresService {
@@ -29,9 +28,5 @@ export class StoresService {
     });
     if (!store) throw new NotFoundException(`Store with ID "${id}" not found`);
     return store;
-  }
-
-  async create(data: Prisma.StoreCreateInput) {
-    return this.prisma.store.create({ data });
   }
 }
