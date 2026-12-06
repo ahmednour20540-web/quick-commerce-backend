@@ -1,6 +1,6 @@
 import { NestFactory } from '@nestjs/core';
 import { AppModule } from './app.module';
-import { Logger } from '@nestjs/common';
+import { Logger, ValidationPipe } from '@nestjs/common';
 
 async function bootstrap() {
   const app = await NestFactory.create(AppModule);
@@ -11,7 +11,10 @@ async function bootstrap() {
   // بنسمح للموبايلات إنها تكلم السيرفر
   app.enableCors();
 
-  // Railway بيحدد البورت بتاعه لوحده، ولو مش موجود بنستخدم 3000
+  // تفعيل التحقق من البيانات (اللي استخدمناها في الـ DTO)
+  app.useGlobalPipes(new ValidationPipe({ whitelist: true, transform: true }));
+
+  // Railway بيحدد البورت بتاعه لوحده
   const port = process.env.PORT || 3000;
   await app.listen(port, '0.0.0.0');
   
