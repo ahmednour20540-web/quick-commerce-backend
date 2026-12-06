@@ -1,5 +1,7 @@
-import { Controller, Post, Body, Get, Req, UseGuards } from '@nestjs/common';
-import { AuthService, RegisterDto } from './auth.service';
+import { Controller, Post, Body, Get, UseGuards, Req } from '@nestjs/common';
+import { AuthService } from './auth.service';
+import { RegisterDto } from './dto/register.dto';
+import { FirebaseAuthGuard } from '../../../common/guards/firebase-auth.guard';
 
 @Controller('auth')
 export class AuthController {
@@ -10,11 +12,10 @@ export class AuthController {
     return this.authService.register(dto);
   }
 
-  // لاحقاً هنضيف الحماية هنا (FirebaseAuthGuard) عشان نتأكد إن المستخدم مسجل دخول
+  @UseGuards(FirebaseAuthGuard)
   @Get('profile')
   async getProfile(@Req() req: any) {
-    // بنجيب الـ uid من التوكن اللي الموبايل بيبعته (مؤقتاً بنجيبه من الـ query للاختبار)
-    const firebaseUid = req.user?.uid || req.query.uid; 
-    return this.authService.getProfileByFirebaseUid(firebaseUid);
+    const firebaseUid = req.user.uid; 
+    return this.authService.getProfile(firebaseUid);
   }
 }
