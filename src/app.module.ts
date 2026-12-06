@@ -4,6 +4,7 @@ import { PrismaModule } from './prisma/prisma.module';
 import { FirebaseModule } from './firebase/firebase.module';
 import { AuthModule } from './modules/iam/auth/auth.module';
 import { ScenariosModule } from './modules/scenarios/scenarios.module';
+import { StoresModule } from './modules/stores/stores.module';
 
 @Module({
   imports: [
@@ -11,7 +12,8 @@ import { ScenariosModule } from './modules/scenarios/scenarios.module';
     PrismaModule,
     FirebaseModule,
     AuthModule,
-    ScenariosModule, // ضفنا الموديول الجديد هنا
+    ScenariosModule,
+    StoresModule, // ضفنا موديول المتاجر هنا
   ],
 })
 export class AppModule {}
