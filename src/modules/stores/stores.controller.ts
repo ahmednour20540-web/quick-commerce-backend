@@ -17,11 +17,6 @@ export class StoresController {
     return this.storesService.findNearby(latitude, longitude, radiusInMeters);
   }
 
-  @Get('seed')
-  async seed() {
-    return this.storesService.seedStore();
-  }
-
   @Get(':id')
   async findOne(@Param('id') id: string) {
     return this.storesService.findOne(id);
