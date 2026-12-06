@@ -53,6 +53,7 @@ model Store {
   name          String
   description   String?
   address       String
+  location      Unsupported("geometry(Point, 4326)")
   phoneNumber   String?
   isActive      Boolean    @default(true)
   rating        Float      @default(0.0)
