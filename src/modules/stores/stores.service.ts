@@ -30,7 +30,7 @@ export class StoresService {
     return store;
   }
 
-  // دالة مؤقتة للاختبار عشان نضيف متجر
+  // دالة مؤقتة للاختبار عشان نضيف متجر وهمي
   async seedStore() {
     await this.prisma.$executeRaw`
       INSERT INTO "Store" (id, name, address, location, "isActive", rating, "createdAt", "updatedAt")
