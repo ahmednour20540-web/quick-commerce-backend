@@ -1,6 +1,5 @@
 import {
   Injectable,
-  BadRequestException,
   ConflictException,
   UnauthorizedException,
   NotFoundException,
@@ -9,13 +8,7 @@ import {
 import { Prisma, UserRole } from '@prisma/client';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { FirebaseService } from '../../../firebase/firebase.service';
-
-export interface RegisterDto {
-  firebaseIdToken: string;
-  role?: UserRole;
-  fullName?: string;
-  phoneNumber?: string;
-}
+import { RegisterDto } from './dto/register.dto';
 
 @Injectable()
 export class AuthService {
@@ -27,36 +20,18 @@ export class AuthService {
   ) {}
 
   async register(dto: RegisterDto) {
-    if (!dto?.firebaseIdToken) {
-      throw new BadRequestException('firebaseIdToken is required');
-    }
-
-    let decoded: {
-      uid: string;
-      email?: string;
-      phone_number?: string;
-      name?: string;
-    };
     try {
-      decoded = await this.firebaseService.auth().verifyIdToken(dto.firebaseIdToken);
-    } catch (error: any) {
-      this.logger.warn(`Invalid Firebase token: ${error?.message}`);
-      throw new UnauthorizedException('Invalid or expired Firebase token');
-    }
+      const decoded = await this.firebaseService.auth().verifyIdToken(dto.firebaseIdToken);
+      const firebaseUid = decoded.uid;
 
-    const firebaseUid = decoded.uid;
+      const existing = await this.prisma.user.findUnique({ where: { firebaseUid } });
+      if (existing) {
+        throw new ConflictException('User already registered');
+      }
 
-    const existing = await this.prisma.user.findUnique({
-      where: { firebaseUid },
-    });
-    if (existing) {
-      throw new ConflictException('User already registered');
-    }
+      const safeRole: UserRole =
+        dto.role && dto.role !== UserRole.ADMIN ? dto.role : UserRole.CUSTOMER;
 
-    const safeRole: UserRole =
-      dto.role && dto.role !== UserRole.ADMIN ? dto.role : UserRole.CUSTOMER;
-
-    try {
       const user = await this.prisma.$transaction(async (tx) => {
         const createdUser = await tx.user.create({
           data: {
@@ -69,49 +44,33 @@ export class AuthService {
         });
 
         if (safeRole === UserRole.CAPTAIN) {
-          await tx.captain.create({
-            data: {
-              userId: createdUser.id,
-            },
-          });
+          await tx.captain.create({ data: { userId: createdUser.id } });
         }
 
         return createdUser;
       });
 
-      this.logger.log(`New user registered: ${user.id} (${user.role})`);
-      return this.sanitize(user);
+      return user;
     } catch (error: any) {
-      if (
-        error instanceof Prisma.PrismaClientKnownRequestError &&
-        error.code === 'P2002'
-      ) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
         throw new ConflictException('Email or phone number already in use');
       }
+      if (error instanceof UnauthorizedException) throw error;
       this.logger.error(`Register failed: ${error?.message}`);
-      throw error;
+      throw new UnauthorizedException('Invalid Firebase token');
     }
   }
 
-  async getProfileByFirebaseUid(firebaseUid: string) {
-    if (!firebaseUid) {
-      throw new BadRequestException('firebaseUid is required');
-    }
-
+  async getProfile(firebaseUid: string) {
     const user = await this.prisma.user.findUnique({
       where: { firebaseUid },
+      include: { captain: true } // بنجيب بيانات الكابتن لو المستخدم كابتن
     });
 
     if (!user) {
       throw new NotFoundException('User not found');
     }
 
-    return this.sanitize(user);
-  }
-
-  private sanitize(user: any) {
-    if (!user) return user;
-    const { ...safe } = user;
-    return safe;
+    return user;
   }
 }
