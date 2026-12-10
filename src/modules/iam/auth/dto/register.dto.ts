@@ -1,5 +1,11 @@
-import { IsString, IsNotEmpty, IsEnum, IsOptional } from 'class-validator';
-import { UserRole } from '@prisma/client';
+import { IsString, IsNotEmpty, IsOptional, IsEnum } from 'class-validator';
+
+export enum UserRole {
+  CUSTOMER = 'CUSTOMER',
+  MERCHANT = 'MERCHANT',
+  CAPTAIN = 'CAPTAIN',
+  ADMIN = 'ADMIN',
+}
 
 export class RegisterDto {
   @IsString()
@@ -7,14 +13,18 @@ export class RegisterDto {
   firebaseIdToken: string;
 
   @IsEnum(UserRole)
-  @IsOptional()
-  role?: UserRole;
+  @IsNotEmpty()
+  role: UserRole;
 
   @IsString()
   @IsOptional()
-  fullName?: string;
+  name?: string;
 
   @IsString()
   @IsOptional()
-  phoneNumber?: string;
+  phone?: string;
+
+  @IsString()
+  @IsOptional()
+  password?: string;
 }
