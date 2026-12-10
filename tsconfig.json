@@ -25,7 +25,6 @@
     "src/modules/products",
     "src/modules/captains",
     "src/modules/orders",
-    "src/modules/scenarios",
-    "src/modules/iam"
+    "src/modules/scenarios"
   ]
 }
