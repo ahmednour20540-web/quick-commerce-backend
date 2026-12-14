@@ -1,17 +1,20 @@
 import { Injectable, BadRequestException, InternalServerErrorException, Logger, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
-import { FirebaseService } from '../../firebase/firebase.service';
 import { MasterProductStatus, Prisma } from '@prisma/client';
-import * as admin from 'firebase-admin';
+import { v2 as cloudinary } from 'cloudinary';
 
 @Injectable()
 export class CatalogService {
   private readonly logger = new Logger(CatalogService.name);
 
-  constructor(
-    private readonly prisma: PrismaService,
-    private readonly firebaseService: FirebaseService,
-  ) {}
+  constructor(private readonly prisma: PrismaService) {
+    // تهيئة Cloudinary من المتغيرات اللي ضفناها في Railway
+    cloudinary.config({
+      cloud_name: process.env.CLOUDINARY_CLOUD_NAME,
+      api_key: process.env.CLOUDINARY_API_KEY,
+      api_secret: process.env.CLOUDINARY_API_SECRET,
+    });
+  }
 
   // 1. إحصائيات الأدراج
   async getStats() {
@@ -66,7 +69,7 @@ export class CatalogService {
     return this.prisma.masterProduct.create({
       data: {
         ...data,
-        status: 'NEEDS_EDIT', // الحالة الافتراضية
+        status: 'NEEDS_EDIT',
       },
     });
   }
@@ -97,7 +100,7 @@ export class CatalogService {
     });
   }
 
-  // دالة مساعدة لجلب منتج واحد والتأكد من وجوده
+  // دالة مساعدة لجلب منتج واحد
   async findOne(id: string) {
     const product = await this.prisma.masterProduct.findUnique({ where: { id } });
     if (!product) {
@@ -107,7 +110,7 @@ export class CatalogService {
   }
 
   // ==========================================
-  // الكود القديم الخاص برفع الصور (Upload)
+  // 7. رفع الصور (تم التحديث ليعمل مع Cloudinary)
   // ==========================================
   async uploadCatalogImage(file: any) {
     if (!file) {
@@ -115,31 +118,30 @@ export class CatalogService {
     }
 
     try {
-      const bucket = admin.storage(this.firebaseService.app).bucket();
-
-      const originalFileName = `master_catalog/original_${Date.now()}_${file.originalname}`;
-      const originalFile = bucket.file(originalFileName);
-      
-      await originalFile.save(file.buffer, {
-        metadata: { contentType: file.mimetype },
+      // رفع الصورة إلى Cloudinary باستخدام Buffer
+      const uploadResult: any = await new Promise((resolve, reject) => {
+        const uploadStream = cloudinary.uploader.upload_stream(
+          { folder: 'master_catalog' },
+          (error, result) => {
+            if (error) return reject(error);
+            resolve(result);
+          },
+        );
+        uploadStream.end(file.buffer);
       });
 
-      const [originalUrl] = await originalFile.getSignedUrl({
-        action: 'read',
-        expires: '03-01-2500',
-      });
-
-      const processedUrl = originalUrl;
+      // حالياً بنرجع نفس الرابط للصورتين (لحد ما نضيف خدمة إزالة الخلفية)
+      const imageUrl = uploadResult.secure_url;
 
       return {
-        message: 'Image uploaded successfully (Background removal skipped for now)',
-        originalUrl,
-        processedUrl,
+        message: 'Image uploaded successfully',
+        originalUrl: imageUrl,
+        processedUrl: imageUrl,
       };
 
     } catch (error) {
       this.logger.error(`Upload failed: ${error.message}`);
-      throw new InternalServerErrorException('Failed to upload image');
+      throw new InternalServerErrorException('Failed to upload image to Cloudinary');
     }
   }
 }
