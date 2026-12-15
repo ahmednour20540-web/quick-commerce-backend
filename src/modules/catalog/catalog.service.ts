@@ -15,7 +15,31 @@ export class CatalogService {
     });
   }
 
-  // 1. إحصائيات
+  // ===== Helpers =====
+
+  /**
+   * بناء رابط thumbnail (200x200) من رابط Cloudinary.
+   * بنضيف transformation بعد /upload/ مباشرة.
+   */
+  private buildThumbnailUrl(url: string | null | undefined): string | null {
+    if (!url) return null;
+    return url.replace('/upload/', '/upload/w_200,h_200,c_fill,q_auto/');
+  }
+
+  /**
+   * يضيف حقل thumbnailUrl لأي منتج قبل ما يرجعه للعميل.
+   */
+  private withThumbnail(product: any) {
+    if (!product) return product;
+    const baseUrl = product.processedImageUrl || product.originalImageUrl;
+    return {
+      ...product,
+      thumbnailUrl: this.buildThumbnailUrl(baseUrl),
+    };
+  }
+
+  // ===== 1. إحصائيات =====
+
   async getStats() {
     const counts = await this.prisma.masterProduct.groupBy({
       by: ['status'],
@@ -31,7 +55,8 @@ export class CatalogService {
     return stats;
   }
 
-  // 2. جلب المنتجات
+  // ===== 2. جلب المنتجات =====
+
   async getProducts(status?: MasterProductStatus, search?: string) {
     const whereClause: Prisma.MasterProductWhereInput = {};
     if (status) whereClause.status = status;
@@ -43,27 +68,32 @@ export class CatalogService {
         { id: { contains: search, mode: 'insensitive' } },
       ];
     }
-    return this.prisma.masterProduct.findMany({
+    const products = await this.prisma.masterProduct.findMany({
       where: whereClause,
       include: { subCategory: true },
       orderBy: { createdAt: 'desc' },
     });
+    return products.map((p) => this.withThumbnail(p));
   }
 
-  // 3. إنشاء منتج
+  // ===== 3. إنشاء منتج =====
+
   async createProduct(data: Prisma.MasterProductUncheckedCreateInput) {
-    return this.prisma.masterProduct.create({
+    const product = await this.prisma.masterProduct.create({
       data: { ...data, status: 'NEEDS_EDIT' },
     });
+    return this.withThumbnail(product);
   }
 
-  // 4. تحديث حالة
+  // ===== 4. تحديث حالة =====
+
   async updateStatus(id: string, status: MasterProductStatus) {
     await this.findOne(id);
     return this.prisma.masterProduct.update({ where: { id }, data: { status } });
   }
 
-  // 5. تحديث مجموعة
+  // ===== 5. تحديث مجموعة =====
+
   async bulkUpdateStatus(ids: string[], status: MasterProductStatus) {
     return this.prisma.masterProduct.updateMany({
       where: { id: { in: ids } },
@@ -71,19 +101,22 @@ export class CatalogService {
     });
   }
 
-  // 6. تعديل منتج
+  // ===== 6. تعديل منتج =====
+
   async editProduct(id: string, data: Prisma.MasterProductUncheckedUpdateInput) {
     await this.findOne(id);
-    return this.prisma.masterProduct.update({ where: { id }, data });
+    const product = await this.prisma.masterProduct.update({ where: { id }, data });
+    return this.withThumbnail(product);
   }
 
   async findOne(id: string) {
     const product = await this.prisma.masterProduct.findUnique({ where: { id } });
     if (!product) throw new NotFoundException(`Master Product with ID "${id}" not found`);
-    return product;
+    return this.withThumbnail(product);
   }
 
-  // 7. رفع الصورة (مع اختيار المعالجة)
+  // ===== 7. رفع الصورة =====
+
   async uploadCatalogImage(file: any, process: boolean = false) {
     if (!file) throw new BadRequestException('No image file provided');
 
@@ -92,7 +125,6 @@ export class CatalogService {
         folder: 'master_catalog/original',
       };
 
-      // لو طلب معالجة فورية، فعّل eager
       if (process) {
         uploadOptions.eager = [{ effect: 'background_removal' }];
       }
@@ -106,21 +138,20 @@ export class CatalogService {
       });
 
       const originalUrl = originalResult.secure_url;
-
-      // لو معالجة فورية، جهز رابط الصورة المعالجة
       let processedUrl = originalUrl;
-      if (process) {
-        processedUrl = cloudinary.url(originalResult.public_id, {
-          effect: 'background_removal',
-          type: 'upload',
-          resource_type: 'image',
-        });
+
+      // استخدام eager result مباشرة (بدون إعادة معالجة)
+      if (process && originalResult.eager && originalResult.eager.length > 0) {
+        processedUrl = originalResult.eager[0].secure_url;
       }
 
       return {
-        message: process ? 'Image uploaded and processed successfully' : 'Image uploaded successfully (not processed)',
+        message: process
+          ? 'Image uploaded and processed successfully'
+          : 'Image uploaded successfully (not processed)',
         originalUrl,
         processedUrl,
+        thumbnailUrl: this.buildThumbnailUrl(processedUrl),
       };
     } catch (error) {
       this.logger.error(`Upload failed: ${error.message}`);
@@ -128,7 +159,8 @@ export class CatalogService {
     }
   }
 
-  // 8. معالجة صورة منتج موجود (زرار "شيل الخلفية")
+  // ===== 8. معالجة صورة منتج موجود =====
+
   async processProductImage(id: string) {
     const product = await this.findOne(id);
 
@@ -139,19 +171,21 @@ export class CatalogService {
     try {
       this.logger.log(`Processing image for product ${id}...`);
 
-      // بنستخدم cloudinary upload من الرابط الأصلي مع effect
       const result: any = await cloudinary.uploader.upload(product.originalImageUrl, {
         folder: 'master_catalog/processed',
         eager: [{ effect: 'background_removal' }],
       });
 
-      const processedUrl = cloudinary.url(result.public_id, {
-        effect: 'background_removal',
-        type: 'upload',
-        resource_type: 'image',
-      });
+      // استخدام eager result مباشرة
+      const processedUrl =
+        result.eager && result.eager.length > 0
+          ? result.eager[0].secure_url
+          : cloudinary.url(result.public_id, {
+              effect: 'background_removal',
+              type: 'upload',
+              resource_type: 'image',
+            });
 
-      // تحديث المنتج بالرابط الجديد + تغيير الحالة إلى PROCESSED
       const updated = await this.prisma.masterProduct.update({
         where: { id },
         data: {
@@ -161,14 +195,15 @@ export class CatalogService {
       });
 
       this.logger.log(`Image processed successfully for product ${id}`);
-      return updated;
+      return this.withThumbnail(updated);
     } catch (error) {
       this.logger.error(`Processing failed for product ${id}: ${error.message}`);
       throw new InternalServerErrorException('Failed to process image');
     }
   }
 
-  // 9. معالجة جماعية (Bulk)
+  // ===== 9. معالجة جماعية =====
+
   async bulkProcessImages(ids: string[]) {
     if (!ids || ids.length === 0) {
       throw new BadRequestException('No product IDs provided');
@@ -181,7 +216,6 @@ export class CatalogService {
       failedIds: [] as string[],
     };
 
-    // معالجة كل صورة واحدة واحدة (sequential عشان ميتعبش السيرفر)
     for (const id of ids) {
       try {
         await this.processProductImage(id);
