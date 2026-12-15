@@ -1,103 +1,28 @@
-import { Injectable, BadRequestException, InternalServerErrorException, Logger, NotFoundException } from '@nestjs/common';
-import { PrismaService } from '../../prisma/prisma.service';
-import { MasterProductStatus, Prisma } from '@prisma/client';
-import { v2 as cloudinary } from 'cloudinary';
+// ... (باقي الكود زي ما هو)
 
-@Injectable()
-export class CatalogService {
-  private readonly logger = new Logger(CatalogService.name);
-
-  constructor(private readonly prisma: PrismaService) {
-    cloudinary.config({
-      cloud_name: process.env.CLOUDINARY_CLOUD_NAME,
-      api_key: process.env.CLOUDINARY_API_KEY,
-      api_secret: process.env.CLOUDINARY_API_SECRET,
-    });
-  }
-
-  // 1. إحصائيات
-  async getStats() {
-    const counts = await this.prisma.masterProduct.groupBy({
-      by: ['status'],
-      _count: { status: true },
-    });
-    const stats = { needs_edit: 0, processed: 0, approved: 0, archived: 0 };
-    counts.forEach((c) => {
-      if (c.status === 'NEEDS_EDIT') stats.needs_edit = c._count.status;
-      if (c.status === 'PROCESSED') stats.processed = c._count.status;
-      if (c.status === 'APPROVED') stats.approved = c._count.status;
-      if (c.status === 'ARCHIVED') stats.archived = c._count.status;
-    });
-    return stats;
-  }
-
-  // 2. جلب المنتجات
-  async getProducts(status?: MasterProductStatus, search?: string) {
-    const whereClause: Prisma.MasterProductWhereInput = {};
-    if (status) whereClause.status = status;
-    if (search) {
-      whereClause.OR = [
-        { nameAr: { contains: search, mode: 'insensitive' } },
-        { nameEn: { contains: search, mode: 'insensitive' } },
-        { barcode: { contains: search, mode: 'insensitive' } },
-        { id: { contains: search, mode: 'insensitive' } },
-      ];
-    }
-    return this.prisma.masterProduct.findMany({
-      where: whereClause,
-      include: { subCategory: true },
-      orderBy: { createdAt: 'desc' },
-    });
-  }
-
-  // 3. إنشاء منتج
-  async createProduct(data: Prisma.MasterProductUncheckedCreateInput) {
-    return this.prisma.masterProduct.create({
-      data: { ...data, status: 'NEEDS_EDIT' },
-    });
-  }
-
-  // 4. تحديث حالة
-  async updateStatus(id: string, status: MasterProductStatus) {
-    await this.findOne(id);
-    return this.prisma.masterProduct.update({ where: { id }, data: { status } });
-  }
-
-  // 5. تحديث مجموعة
-  async bulkUpdateStatus(ids: string[], status: MasterProductStatus) {
-    return this.prisma.masterProduct.updateMany({
-      where: { id: { in: ids } },
-      data: { status },
-    });
-  }
-
-  // 6. تعديل منتج
-  async editProduct(id: string, data: Prisma.MasterProductUncheckedUpdateInput) {
-    await this.findOne(id);
-    return this.prisma.masterProduct.update({ where: { id }, data });
-  }
-
-  async findOne(id: string) {
-    const product = await this.prisma.masterProduct.findUnique({ where: { id } });
-    if (!product) throw new NotFoundException(`Master Product with ID "${id}" not found`);
-    return product;
-  }
-
-  // 7. رفع الصور مع إزالة الخلفية عبر Cloudinary
   async uploadCatalogImage(file: any) {
     if (!file) throw new BadRequestException('No image file provided');
 
     try {
-      // 1. رفع الصورة الأصلية
+      // 1. رفع الصورة الأصلية مع تجهيز نسخة "معدلة" فوراً
       const originalResult: any = await new Promise((resolve, reject) => {
         const uploadStream = cloudinary.uploader.upload_stream(
-          { folder: 'master_catalog/original' },
+          {
+            folder: 'master_catalog/original',
+            eager: [
+              { effect: 'background_removal' } // ← ده اللي هيجهز الصورة المعدلة على طول
+            ],
+          },
           (error, result) => (error ? reject(error) : resolve(result)),
         );
         uploadStream.end(file.buffer);
       });
 
-      // 2. إنشاء رابط الصورة مع تأثير إزالة الخلفية
+      // 2. رابط الصورة الأصلية
+      const originalUrl = originalResult.secure_url;
+
+      // 3. رابط الصورة المعدلة (هيكون جاهز فوراً بعد الرفع)
+      // بناخد الـ public_id ونبني عليه رابط التحويل
       const processedUrl = cloudinary.url(originalResult.public_id, {
         effect: 'background_removal',
         type: 'upload',
@@ -106,7 +31,7 @@ export class CatalogService {
 
       return {
         message: 'Image uploaded successfully',
-        originalUrl: originalResult.secure_url,
+        originalUrl: originalUrl,
         processedUrl: processedUrl,
       };
     } catch (error) {
@@ -114,4 +39,3 @@ export class CatalogService {
       throw new InternalServerErrorException('Failed to upload image to Cloudinary');
     }
   }
-}
