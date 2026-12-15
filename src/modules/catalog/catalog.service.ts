@@ -2,7 +2,6 @@ import { Injectable, BadRequestException, InternalServerErrorException, Logger, 
 import { PrismaService } from '../../prisma/prisma.service';
 import { MasterProductStatus, Prisma } from '@prisma/client';
 import { v2 as cloudinary } from 'cloudinary';
-import { removeBackground } from '@imgly/background-removal-node';
 
 @Injectable()
 export class CatalogService {
@@ -84,7 +83,7 @@ export class CatalogService {
     return product;
   }
 
-  // 7. رفع الصور + إزالة الخلفية
+  // 7. رفع الصور مع إزالة الخلفية عبر Cloudinary
   async uploadCatalogImage(file: any) {
     if (!file) throw new BadRequestException('No image file provided');
 
@@ -98,25 +97,12 @@ export class CatalogService {
         uploadStream.end(file.buffer);
       });
 
-      // 2. إزالة الخلفية (محاولة)
-      let processedUrl = originalResult.secure_url;
-      try {
-        this.logger.log('Removing background...');
-        const inputBlob = new Blob([file.buffer], { type: file.mimetype });
-        const resultBlob = await removeBackground(inputBlob);
-        const processedBuffer = Buffer.from(await resultBlob.arrayBuffer());
-
-        const processedResult: any = await new Promise((resolve, reject) => {
-          const uploadStream = cloudinary.uploader.upload_stream(
-            { folder: 'master_catalog/processed' },
-            (error, result) => (error ? reject(error) : resolve(result)),
-          );
-          uploadStream.end(processedBuffer);
-        });
-        processedUrl = processedResult.secure_url;
-      } catch (bgError) {
-        this.logger.warn(`Background removal failed: ${bgError.message}. Using original.`);
-      }
+      // 2. إنشاء رابط الصورة مع تأثير إزالة الخلفية
+      const processedUrl = cloudinary.url(originalResult.public_id, {
+        effect: 'background_removal',
+        type: 'upload',
+        resource_type: 'image',
+      });
 
       return {
         message: 'Image uploaded successfully',
