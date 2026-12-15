@@ -83,17 +83,23 @@ export class CatalogService {
     return product;
   }
 
-  // 7. رفع الصور مع تجهيز صورة معدلة فوراً
-  async uploadCatalogImage(file: any) {
+  // 7. رفع الصورة (مع اختيار المعالجة)
+  async uploadCatalogImage(file: any, process: boolean = false) {
     if (!file) throw new BadRequestException('No image file provided');
 
     try {
+      const uploadOptions: any = {
+        folder: 'master_catalog/original',
+      };
+
+      // لو طلب معالجة فورية، فعّل eager
+      if (process) {
+        uploadOptions.eager = [{ effect: 'background_removal' }];
+      }
+
       const originalResult: any = await new Promise((resolve, reject) => {
         const uploadStream = cloudinary.uploader.upload_stream(
-          {
-            folder: 'master_catalog/original',
-            eager: [{ effect: 'background_removal' }],
-          },
+          uploadOptions,
           (error, result) => (error ? reject(error) : resolve(result)),
         );
         uploadStream.end(file.buffer);
@@ -101,20 +107,95 @@ export class CatalogService {
 
       const originalUrl = originalResult.secure_url;
 
-      const processedUrl = cloudinary.url(originalResult.public_id, {
-        effect: 'background_removal',
-        type: 'upload',
-        resource_type: 'image',
-      });
+      // لو معالجة فورية، جهز رابط الصورة المعالجة
+      let processedUrl = originalUrl;
+      if (process) {
+        processedUrl = cloudinary.url(originalResult.public_id, {
+          effect: 'background_removal',
+          type: 'upload',
+          resource_type: 'image',
+        });
+      }
 
       return {
-        message: 'Image uploaded successfully',
-        originalUrl: originalUrl,
-        processedUrl: processedUrl,
+        message: process ? 'Image uploaded and processed successfully' : 'Image uploaded successfully (not processed)',
+        originalUrl,
+        processedUrl,
       };
     } catch (error) {
       this.logger.error(`Upload failed: ${error.message}`);
       throw new InternalServerErrorException('Failed to upload image to Cloudinary');
     }
+  }
+
+  // 8. معالجة صورة منتج موجود (زرار "شيل الخلفية")
+  async processProductImage(id: string) {
+    const product = await this.findOne(id);
+
+    if (!product.originalImageUrl) {
+      throw new BadRequestException('Product has no original image to process');
+    }
+
+    try {
+      this.logger.log(`Processing image for product ${id}...`);
+
+      // بنستخدم cloudinary upload من الرابط الأصلي مع effect
+      const result: any = await cloudinary.uploader.upload(product.originalImageUrl, {
+        folder: 'master_catalog/processed',
+        eager: [{ effect: 'background_removal' }],
+      });
+
+      const processedUrl = cloudinary.url(result.public_id, {
+        effect: 'background_removal',
+        type: 'upload',
+        resource_type: 'image',
+      });
+
+      // تحديث المنتج بالرابط الجديد + تغيير الحالة إلى PROCESSED
+      const updated = await this.prisma.masterProduct.update({
+        where: { id },
+        data: {
+          processedImageUrl: processedUrl,
+          status: 'PROCESSED',
+        },
+      });
+
+      this.logger.log(`Image processed successfully for product ${id}`);
+      return updated;
+    } catch (error) {
+      this.logger.error(`Processing failed for product ${id}: ${error.message}`);
+      throw new InternalServerErrorException('Failed to process image');
+    }
+  }
+
+  // 9. معالجة جماعية (Bulk)
+  async bulkProcessImages(ids: string[]) {
+    if (!ids || ids.length === 0) {
+      throw new BadRequestException('No product IDs provided');
+    }
+
+    const results = {
+      total: ids.length,
+      success: 0,
+      failed: 0,
+      failedIds: [] as string[],
+    };
+
+    // معالجة كل صورة واحدة واحدة (sequential عشان ميتعبش السيرفر)
+    for (const id of ids) {
+      try {
+        await this.processProductImage(id);
+        results.success++;
+      } catch (error) {
+        this.logger.warn(`Failed to process product ${id}: ${error.message}`);
+        results.failed++;
+        results.failedIds.push(id);
+      }
+    }
+
+    return {
+      message: 'Bulk processing completed',
+      ...results,
+    };
   }
 }
