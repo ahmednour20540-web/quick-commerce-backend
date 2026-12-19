@@ -412,3 +412,208 @@ model PrescriptionItem {
   quantity       Int
   createdAt      DateTime     @default(now())
 }
+// ==========================================
+// RATINGS & REVIEWS
+// ==========================================
+
+model Rating {
+  id         String   @id @default(uuid())
+  orderId    String
+  order      Order    @relation(fields: [orderId], references: [id])
+  customerId String
+  customer   Customer @relation(fields: [customerId], references: [id])
+  merchantId String?
+  merchant   Merchant? @relation(fields: [merchantId], references: [id])
+  captainId  String?
+  captain    Captain? @relation(fields: [captainId], references: [id])
+  stars      Int
+  comment    String?
+  createdAt  DateTime @default(now())
+}
+
+// ==========================================
+// FAVORITES
+// ==========================================
+
+model Favorite {
+  id         String   @id @default(uuid())
+  customerId String
+  customer   Customer @relation(fields: [customerId], references: [id])
+  merchantId String
+  merchant   Merchant @relation(fields: [merchantId], references: [id])
+  createdAt  DateTime @default(now())
+
+  @@unique([customerId, merchantId])
+}
+
+// ==========================================
+// CUSTOMER ADDRESSES
+// ==========================================
+
+model CustomerAddress {
+  id         String   @id @default(uuid())
+  customerId String
+  customer   Customer @relation(fields: [customerId], references: [id])
+  label      String
+  details    String
+  lat        Float
+  lng        Float
+  isDefault  Boolean  @default(false)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+}
+
+// ==========================================
+// CUSTOMER WALLET
+// ==========================================
+
+model CustomerWallet {
+  id         String   @id @default(uuid())
+  customerId String   @unique
+  customer   Customer @relation(fields: [customerId], references: [id])
+  balance    Decimal  @default(0.00) @db.Decimal(10, 2)
+  updatedAt  DateTime @updatedAt
+}
+
+// ==========================================
+// TRANSACTIONS
+// ==========================================
+
+model Transaction {
+  id          String            @id @default(uuid())
+  accountId   String
+  accountType String            // CUSTOMER | MERCHANT | CAPTAIN
+  amount      Decimal           @db.Decimal(10, 2)
+  type        TransactionType
+  status      TransactionStatus @default(PENDING)
+  orderId     String?
+  description String?
+  createdAt   DateTime          @default(now())
+}
+
+// ==========================================
+// SETTLEMENTS (Captain)
+// ==========================================
+
+model Settlement {
+  id               String   @id @default(uuid())
+  captainId        String
+  captain          Captain  @relation(fields: [captainId], references: [id])
+  amountCollected  Decimal  @db.Decimal(10, 2)
+  notes            String?
+  settledByAdminId String
+  admin            Admin    @relation(fields: [settledByAdminId], references: [id])
+  createdAt        DateTime @default(now())
+}
+
+// ==========================================
+// ZONES
+// ==========================================
+
+model Zone {
+  id              String   @id @default(uuid())
+  name            String
+  deliveryPrice   Decimal  @db.Decimal(10, 2)
+  polygonLocation Unsupported("geometry(Polygon, 4326)")
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+}
+
+// ==========================================
+// PROMO CODES
+// ==========================================
+
+model PromoCode {
+  id            String   @id @default(uuid())
+  code          String   @unique
+  discountType  String   // PERCENTAGE | FIXED
+  discountValue Decimal  @db.Decimal(10, 2)
+  maxUses       Int
+  usedCount     Int      @default(0)
+  expiryDate    DateTime
+  status        String   @default("ACTIVE")
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+}
+
+// ==========================================
+// BANNERS
+// ==========================================
+
+model Banner {
+  id         String    @id @default(uuid())
+  imageUrl   String
+  targetLink String?
+  isActive   Boolean   @default(true)
+  startDate  DateTime?
+  endDate    DateTime?
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
+}
+
+// ==========================================
+// DISPUTES
+// ==========================================
+
+model Dispute {
+  id               String   @id @default(uuid())
+  orderId          String
+  order            Order    @relation(fields: [orderId], references: [id])
+  customerId       String
+  customer         Customer @relation(fields: [customerId], references: [id])
+  issueDescription String
+  refundAmount     Decimal? @db.Decimal(10, 2)
+  status           String   @default("OPEN")
+  adminReply       String?
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+}
+
+// ==========================================
+// NOTIFICATIONS
+// ==========================================
+
+model Notification {
+  id        String           @id @default(uuid())
+  userId    String
+  user      User             @relation(fields: [userId], references: [id])
+  title     String
+  body      String
+  type      NotificationType
+  isRead    Boolean          @default(false)
+  createdAt DateTime         @default(now())
+}
+
+// ==========================================
+// PARTNER REQUESTS
+// ==========================================
+
+model PartnerRequest {
+  id           String   @id @default(uuid())
+  type         String   // MERCHANT | CAPTAIN
+  name         String
+  phone        String
+  businessName String?
+  vehicleType  String?
+  status       String   @default("PENDING")
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+}
+
+// ==========================================
+// FAQ & TERMS
+// ==========================================
+
+model Faq {
+  id       String  @id @default(uuid())
+  question String
+  answer   String
+  isActive Boolean @default(true)
+}
+
+model Terms {
+  id      String  @id @default(uuid())
+  title   String
+  content String
+  isActive Boolean @default(true)
+}
