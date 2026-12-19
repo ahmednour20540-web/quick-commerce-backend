@@ -197,6 +197,9 @@ model Merchant {
   location                 Unsupported("geometry(Point, 4326)")?
   rating                   Float     @default(0.0)
   status                   String    @default("PENDING")
+  masterCategoryId         String?
+  masterCategory           MasterCategory? @relation(fields: [masterCategoryId], references: [id])
+  subCategories            SubCategory[]   @relation("MerchantSubCategories")
   createdAt                DateTime  @default(now())
   updatedAt                DateTime  @updatedAt
 
@@ -226,6 +229,7 @@ model Captain {
   settlements Settlement[]
   ratings     Rating[]
 }
+
 // ==========================================
 // CATALOG
 // ==========================================
@@ -238,6 +242,7 @@ model MasterCategory {
   updatedAt DateTime @updatedAt
 
   subCategories SubCategory[]
+  merchants     Merchant[]
 }
 
 model SubCategory {
@@ -251,6 +256,7 @@ model SubCategory {
 
   masterProducts MasterProduct[]
   storeProducts  StoreProduct[]
+  merchants      Merchant[]     @relation("MerchantSubCategories")
 }
 
 model MasterProduct {
@@ -302,7 +308,6 @@ model StoreProduct {
 
   orderItems OrderItem[]
 }
-
 
 // ==========================================
 // ORDERS
@@ -412,6 +417,7 @@ model PrescriptionItem {
   quantity       Int
   createdAt      DateTime     @default(now())
 }
+
 // ==========================================
 // RATINGS & REVIEWS
 // ==========================================
@@ -612,8 +618,8 @@ model Faq {
 }
 
 model Terms {
-  id      String  @id @default(uuid())
-  title   String
-  content String
+  id       String  @id @default(uuid())
+  title    String
+  content  String
   isActive Boolean @default(true)
 }
