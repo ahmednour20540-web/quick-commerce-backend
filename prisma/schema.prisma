@@ -9,7 +9,51 @@ datasource db {
   extensions = [postgis]
 }
 
-// ===== Enums =====
+// ==========================================
+// ENUMS (15)
+// ==========================================
+
+enum UserRole {
+  CUSTOMER
+  MERCHANT
+  CAPTAIN
+  ADMIN
+}
+
+enum AdminRole {
+  SUPER_ADMIN
+  OPERATIONS
+  FINANCE
+  SUPPORT
+}
+
+enum StoreType {
+  grocery
+  pharmacy
+  restaurant
+}
+
+enum OrderStatus {
+  PENDING
+  PREPARING
+  READY
+  ASSIGNED
+  PICKED_UP
+  ON_THE_WAY
+  DELIVERED
+  REJECTED
+  CANCELLED
+}
+
+enum CaptainPhase {
+  SEARCHING
+  ASSIGNED
+  ARRIVED
+  HANDED_OVER
+  ON_THE_WAY
+  COMPLETED
+}
+
 enum MasterProductStatus {
   NEEDS_EDIT
   PROCESSED
@@ -17,300 +61,168 @@ enum MasterProductStatus {
   ARCHIVED
 }
 
-// ===== 1. Admin =====
-model Admin {
-  id          String   @id @default(uuid())
+enum StoreProductStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  OUT_OF_STOCK
+}
+
+enum StoryStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  EXPIRED
+}
+
+enum StoryMediaType {
+  IMAGE
+  VIDEO
+}
+
+enum PrescriptionStatus {
+  NEW
+  QUOTE_SENT
+  APPROVED
+  REJECTED
+  CONVERTED_TO_ORDER
+}
+
+enum PaymentMethod {
+  CASH
+  WALLET
+  CARD
+}
+
+enum PaymentStatus {
+  PENDING
+  PAID
+  FAILED
+  REFUNDED
+}
+
+enum TransactionType {
+  ORDER_PAYMENT
+  ORDER_EARNING
+  COMMISSION
+  WITHDRAWAL
+  REFUND
+  SETTLEMENT
+  TOPUP
+}
+
+enum TransactionStatus {
+  COMPLETED
+  PENDING
+  FAILED
+}
+
+enum NotificationType {
+  NEW_ORDER
+  DELIVERED
+  WARNING
+  PAYMENT
+  PRESCRIPTION
+  REJECTED
+}
+
+// ==========================================
+// CORE USER MODELS
+// ==========================================
+
+model User {
+  id          String    @id @default(uuid())
+  firebaseUid String    @unique
   name        String
-  phone       String   @unique
-  password    String
-  role        String   @default("SUPER_ADMIN")
-  firebaseUid String?  @unique
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
+  phone       String    @unique
+  role        UserRole
+  isSuspended Boolean   @default(false)
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  admin         Admin?
+  customer      Customer?
+  merchant      Merchant?
+  captain       Captain?
+  notifications Notification[]
+}
+
+model Admin {
+  id        String    @id @default(uuid())
+  userId    String    @unique
+  user      User      @relation(fields: [userId], references: [id])
+  adminRole AdminRole @default(OPERATIONS)
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+
   settlements Settlement[]
 }
 
-// ===== 2. Customer =====
 model Customer {
   id            String   @id @default(uuid())
-  name          String?
-  phone         String   @unique
-  firebaseUid   String   @unique
+  userId        String   @unique
+  user          User     @relation(fields: [userId], references: [id])
   walletBalance Decimal  @default(0.00) @db.Decimal(10, 2)
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
+
   orders        Order[]
+  addresses     CustomerAddress[]
+  favorites     Favorite[]
+  storyViews    StoryView[]
+  prescriptions Prescription[]
+  ratings       Rating[]
   disputes      Dispute[]
+  wallet        CustomerWallet?
 }
 
-// ===== 3. Merchant =====
 model Merchant {
-  id                     String   @id @default(uuid())
-  name                   String
-  phone                  String   @unique
-  password               String
-  tempPassword           String?
-  masterCategoryId       String?
-  masterCategory         MasterCategory? @relation(fields: [masterCategoryId], references: [id])
-  status                 String   @default("PENDING")
-  storeStatus            String   @default("CLOSED")
-  logoUrl                String?
-  docCommercialRegister  String?
-  docTaxCard             String?
-  docIdCard              String?
-  firebaseUid            String?  @unique
-  createdAt              DateTime @default(now())
-  updatedAt              DateTime @updatedAt
-  products               Product[]
-  orders                 Order[]
-  commissions            CategoryCommission[]
+  id                       String    @id @default(uuid())
+  userId                   String    @unique
+  user                     User      @relation(fields: [userId], references: [id])
+  storeType                StoreType @default(grocery)
+  storeName                String
+  logoUrl                  String?
+  coverImageUrl            String?
+  brandColorHex            String?
+  description              String?
+  isOpen                   Boolean   @default(false)
+  workingHours             Json?
+  minOrderAmount           Decimal   @default(0) @db.Decimal(10, 2)
+  deliveryFee              Decimal   @default(0) @db.Decimal(10, 2)
+  estimatedPrepTimeMinutes Int       @default(30)
+  deliveryRadiusKm         Float     @default(5.0)
+  commissionRate           Float     @default(10.0)
+  address                  String
+  location                 Unsupported("geometry(Point, 4326)")?
+  rating                   Float     @default(0.0)
+  status                   String    @default("PENDING")
+  createdAt                DateTime  @default(now())
+  updatedAt                DateTime  @updatedAt
+
+  storeProducts StoreProduct[]
+  orders        Order[]
+  stories       Story[]
+  prescriptions Prescription[]
+  ratings       Rating[]
+  favorites     Favorite[]
 }
 
-// ===== 4. Captain =====
 model Captain {
-  id                     String   @id @default(uuid())
-  name                   String
-  phone                  String   @unique
-  password               String
-  tempPassword           String?
-  vehicleType            String?
-  status                 String   @default("PENDING")
-  onlineStatus           String   @default("OFFLINE")
-  isSuspended            Boolean  @default(false)
-  rating                 Float    @default(0.0)
-  profileImageUrl        String?
-  docIdCard              String?
-  docDrivingLicense      String?
-  docVehicleRegistration String?
-  firebaseUid            String?  @unique
-  currentLat             Float?
-  currentLng             Float?
-  createdAt              DateTime @default(now())
-  updatedAt              DateTime @updatedAt
-  orders                 Order[]
-  wallet                 CaptainWallet?
-  transactions           Transaction[]
-  settlements            Settlement[]
-}
+  id                String   @id @default(uuid())
+  userId            String   @unique
+  user              User     @relation(fields: [userId], references: [id])
+  vehicleType       String?
+  onlineStatus      String   @default("OFFLINE")
+  rating            Float    @default(0.0)
+  currentCashInHand Decimal  @default(0) @db.Decimal(10, 2)
+  totalEarnings     Decimal  @default(0) @db.Decimal(10, 2)
+  profileImageUrl   String?
+  status            String   @default("PENDING")
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
 
-// ===== 5. MasterCategory =====
-model MasterCategory {
-  id        String   @id @default(uuid())
-  name      String
-  imageUrl  String?
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
-  subCategories SubCategory[]
-  merchants     Merchant[]
-}
-
-// ===== 6. SubCategory =====
-model SubCategory {
-  id               String   @id @default(uuid())
-  masterCategoryId String
-  masterCategory   MasterCategory @relation(fields: [masterCategoryId], references: [id])
-  name             String
-  imageUrl         String?
-  createdAt        DateTime @default(now())
-  updatedAt        DateTime @updatedAt
-  products         Product[]
-  masterProducts   MasterProduct[]
-  commissions      CategoryCommission[]
-}
-
-// ===== 7. Product =====
-model Product {
-  id            String   @id @default(uuid())
-  merchantId    String
-  merchant      Merchant @relation(fields: [merchantId], references: [id])
-  subCategoryId String?
-  subCategory   SubCategory? @relation(fields: [subCategoryId], references: [id])
-  name          String
-  description   String?
-  price         Decimal  @db.Decimal(10, 2)
-  imageUrl      String?
-  status        String   @default("AVAILABLE")
-  createdAt     DateTime @default(now())
-  updatedAt     DateTime @updatedAt
-  orderItems    OrderItem[]
-}
-
-// ===== 8. MasterProduct (NEW) =====
-model MasterProduct {
-  id                String              @id @default(uuid())
-  nameAr            String              @map("name_ar")
-  nameEn            String?             @map("name_en")
-  barcode           String?             @unique
-  brand             String?
-  unit              String?
-  subCategoryId     String?             @map("sub_category_id")
-  subCategory       SubCategory?        @relation(fields: [subCategoryId], references: [id])
-  originalImageUrl  String?             @map("original_image_url")
-  processedImageUrl String?             @map("processed_image_url")
-  status            MasterProductStatus @default(NEEDS_EDIT)
-  createdAt         DateTime            @default(now()) @map("created_at")
-  updatedAt         DateTime            @updatedAt @map("updated_at")
-
-  @@map("master_products")
-}
-
-// ===== 9. Order =====
-model Order {
-  id               String   @id @default(uuid())
-  customerId       String
-  customer         Customer @relation(fields: [customerId], references: [id])
-  merchantId       String
-  merchant         Merchant @relation(fields: [merchantId], references: [id])
-  captainId        String?
-  captain          Captain? @relation(fields: [captainId], references: [id])
-  status           String   @default("PENDING")
-  totalPrice       Decimal  @db.Decimal(10, 2)
-  deliveryFee      Decimal  @db.Decimal(10, 2)
-  isPaid           Boolean  @default(false)
-  amountToCollect  Decimal  @default(0) @db.Decimal(10, 2)
-  customerNotes    String?
-  distance         Float?
-  customerLocation Unsupported("geometry(Point, 4326)")
-  merchantLocation Unsupported("geometry(Point, 4326)")
-  acceptedAt       DateTime?
-  pickedUpAt       DateTime?
-  deliveredAt      DateTime?
-  cancelledAt      DateTime?
-  cancellationReason String?
-  createdAt        DateTime @default(now())
-  updatedAt        DateTime @updatedAt
-  items            OrderItem[]
-  disputes         Dispute[]
-}
-
-// ===== 10. OrderItem =====
-model OrderItem {
-  id        String   @id @default(uuid())
-  orderId   String
-  order     Order    @relation(fields: [orderId], references: [id])
-  productId String
-  product   Product  @relation(fields: [productId], references: [id])
-  quantity  Int
-  unitPrice Decimal  @db.Decimal(10, 2)
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
-}
-
-// ===== 11. CategoryCommission =====
-model CategoryCommission {
-  id            String   @id @default(uuid())
-  merchantId    String
-  merchant      Merchant @relation(fields: [merchantId], references: [id])
-  subCategoryId String
-  subCategory   SubCategory @relation(fields: [subCategoryId], references: [id])
-  percentage    Float
-  createdAt     DateTime @default(now())
-  updatedAt     DateTime @updatedAt
-}
-
-// ===== 12. Payout =====
-model Payout {
-  id             String   @id @default(uuid())
-  accountId      String
-  accountType    String
-  amount         Decimal  @db.Decimal(10, 2)
-  status         String   @default("PENDING")
-  transactionRef String?  @unique
-  createdAt      DateTime @default(now())
-  updatedAt      DateTime @updatedAt
-}
-
-// ===== 13. Zone =====
-model Zone {
-  id              String   @id @default(uuid())
-  name            String
-  deliveryPrice   Decimal  @db.Decimal(10, 2)
-  polygonLocation Unsupported("geometry(Polygon, 4326)")
-  createdAt       DateTime @default(now())
-  updatedAt       DateTime @updatedAt
-}
-
-// ===== 14. PromoCode =====
-model PromoCode {
-  id            String   @id @default(uuid())
-  code          String   @unique
-  discountType  String
-  discountValue Decimal  @db.Decimal(10, 2)
-  maxUses       Int
-  usedCount     Int      @default(0)
-  expiryDate    DateTime
-  status        String   @default("ACTIVE")
-  createdAt     DateTime @default(now())
-  updatedAt     DateTime @updatedAt
-}
-
-// ===== 15. Dispute =====
-model Dispute {
-  id               String   @id @default(uuid())
-  orderId          String
-  order            Order    @relation(fields: [orderId], references: [id])
-  customerId       String
-  customer         Customer @relation(fields: [customerId], references: [id])
-  issueDescription String
-  refundAmount     Decimal? @db.Decimal(10, 2)
-  status           String   @default("OPEN")
-  adminReply       String?
-  createdAt        DateTime @default(now())
-  updatedAt        DateTime @updatedAt
-}
-
-// ===== 16. Notification =====
-model Notification {
-  id             String   @id @default(uuid())
-  title          String
-  body           String
-  targetAudience String
-  createdAt      DateTime @default(now())
-  updatedAt      DateTime @updatedAt
-}
-
-// ===== 17. Banner =====
-model Banner {
-  id         String   @id @default(uuid())
-  imageUrl   String
-  targetLink String?
-  isActive   Boolean  @default(true)
-  expiryDate DateTime?
-  createdAt  DateTime @default(now())
-  updatedAt  DateTime @updatedAt
-}
-
-// ===== 18. CaptainWallet =====
-model CaptainWallet {
-  id            String   @id @default(uuid())
-  captainId     String   @unique
-  captain       Captain  @relation(fields: [captainId], references: [id])
-  cashInHand    Decimal  @default(0) @db.Decimal(10, 2)
-  totalEarnings Decimal  @default(0) @db.Decimal(10, 2)
-  createdAt     DateTime @default(now())
-  updatedAt     DateTime @updatedAt
-}
-
-// ===== 19. Transaction =====
-model Transaction {
-  id          String   @id @default(uuid())
-  captainId   String
-  captain     Captain  @relation(fields: [captainId], references: [id])
-  orderId     String?
-  type        String
-  amount      Decimal  @db.Decimal(10, 2)
-  description String?
-  createdAt   DateTime @default(now())
-}
-
-// ===== 20. Settlement =====
-model Settlement {
-  id          String   @id @default(uuid())
-  captainId   String
-  captain     Captain  @relation(fields: [captainId], references: [id])
-  adminId     String
-  admin       Admin    @relation(fields: [adminId], references: [id])
-  amount      Decimal  @db.Decimal(10, 2)
-  note        String?
-  createdAt   DateTime @default(now())
+  orders      Order[]
+  settlements Settlement[]
+  ratings     Rating[]
 }
