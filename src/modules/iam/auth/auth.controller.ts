@@ -8,6 +8,7 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import { AuthService } from './auth.service';
+import { RegisterDto } from './dto/register.dto';
 import { FirebaseAuthGuard } from '../../../common/guards/firebase-auth.guard';
 
 @Controller('auth')
@@ -15,19 +16,11 @@ export class AuthController {
   constructor(private readonly authService: AuthService) {}
 
   @Post('register')
-  async register(
-    @Body('firebaseIdToken') firebaseIdToken: string,
-    @Body('role') role: string,
-    @Body('name') name?: string,
-    @Body('phone') phone?: string,
-    @Body('password') password?: string,
-  ) {
+  async register(@Body() dto: RegisterDto) {
     return this.authService.register(
-      firebaseIdToken,
-      role,
-      name,
-      phone,
-      password,
+      dto.firebaseIdToken,
+      dto.name,
+      dto.phone,
     );
   }
 
