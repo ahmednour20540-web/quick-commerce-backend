@@ -12,12 +12,18 @@ import {
   ParseFilePipe,
   MaxFileSizeValidator,
   FileTypeValidator,
+  UseGuards,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { CatalogService } from './catalog.service';
-import { MasterProductStatus, Prisma } from '@prisma/client';
+import { MasterProductStatus, Prisma, UserRole } from '@prisma/client';
+import { FirebaseAuthGuard } from '../../common/guards/firebase-auth.guard';
+import { RolesGuard } from '../../common/guards/roles.guard';
+import { Roles } from '../../common/decorators/roles.decorator';
 
 @Controller('catalog')
+@UseGuards(FirebaseAuthGuard, RolesGuard)
+@Roles(UserRole.ADMIN)
 export class CatalogController {
   constructor(private readonly catalogService: CatalogService) {}
 
@@ -42,7 +48,7 @@ export class CatalogController {
     return this.catalogService.createProduct(data);
   }
 
-  // 4. تحديث حالة منتج (لازم يكون بعد bulk-status عشان المسارات متتعارضش)
+  // 4. تحديث حالة مجموعة (Bulk) - قبل :id/status عشان المسارات متتعارضش
   @Patch('products/bulk-status')
   async bulkUpdateStatus(
     @Body('ids') ids: string[],
@@ -69,8 +75,7 @@ export class CatalogController {
     return this.catalogService.editProduct(id, data);
   }
 
-  // 7. رفع الصورة (مع خيار المعالجة)
-  // POST /catalog/upload?process=true (معالجة فورية) أو ?process=false (خام)
+  // 7. رفع الصورة
   @Post('upload')
   @UseInterceptors(FileInterceptor('image'))
   async uploadImage(
@@ -89,13 +94,13 @@ export class CatalogController {
     return this.catalogService.uploadCatalogImage(file, shouldProcess);
   }
 
-  // 8. معالجة جماعية (Bulk) - لازم تكون قبل :id/process عشان المسارات متتعارضش
+  // 8. معالجة جماعية - قبل :id/process عشان المسارات متتعارضش
   @Post('products/process-bulk')
   async bulkProcess(@Body('ids') ids: string[]) {
     return this.catalogService.bulkProcessImages(ids);
   }
 
-  // 9. معالجة صورة منتج واحد (زرار "شيل الخلفية")
+  // 9. معالجة صورة منتج واحد
   @Post('products/:id/process')
   async processProduct(@Param('id') id: string) {
     return this.catalogService.processProductImage(id);
