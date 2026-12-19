@@ -21,7 +21,6 @@
   "exclude": [
     "node_modules",
     "dist",
-    "src/modules/iam/auth",
     "src/modules/stores",
     "src/modules/products",
     "src/modules/captains",
