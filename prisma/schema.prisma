@@ -226,3 +226,80 @@ model Captain {
   settlements Settlement[]
   ratings     Rating[]
 }
+// ==========================================
+// CATALOG
+// ==========================================
+
+model MasterCategory {
+  id        String   @id @default(uuid())
+  name      String
+  imageUrl  String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  subCategories SubCategory[]
+}
+
+model SubCategory {
+  id               String         @id @default(uuid())
+  masterCategoryId String
+  masterCategory   MasterCategory @relation(fields: [masterCategoryId], references: [id])
+  name             String
+  imageUrl         String?
+  createdAt        DateTime       @default(now())
+  updatedAt        DateTime       @updatedAt
+
+  masterProducts MasterProduct[]
+  storeProducts  StoreProduct[]
+}
+
+model MasterProduct {
+  id                String              @id @default(uuid())
+  nameAr            String              @map("name_ar")
+  nameEn            String?             @map("name_en")
+  barcode           String?             @unique
+  brand             String?
+  unit              String?
+  subCategoryId     String?             @map("sub_category_id")
+  subCategory       SubCategory?        @relation(fields: [subCategoryId], references: [id])
+  originalImageUrl  String?             @map("original_image_url")
+  processedImageUrl String?             @map("processed_image_url")
+  status            MasterProductStatus @default(NEEDS_EDIT)
+  createdAt         DateTime            @default(now()) @map("created_at")
+  updatedAt         DateTime            @updatedAt @map("updated_at")
+
+  storeProducts StoreProduct[]
+
+  @@map("master_products")
+}
+
+model StoreProduct {
+  id              String             @id @default(uuid())
+  merchantId      String
+  merchant        Merchant           @relation(fields: [merchantId], references: [id])
+  masterProductId String?            @map("master_product_id")
+  masterProduct   MasterProduct?     @relation(fields: [masterProductId], references: [id])
+  name            String
+  nameEn          String?
+  description     String?
+  price           Decimal            @db.Decimal(10, 2)
+  oldPrice        Decimal?           @db.Decimal(10, 2)
+  discountPercent Float?             @default(0)
+  badge           String?
+  offerText       String?
+  imageUrl        String?
+  thumbnailUrl    String?
+  subCategoryId   String?
+  subCategory     SubCategory?       @relation(fields: [subCategoryId], references: [id])
+  isAvailable     Boolean            @default(true)
+  stockQuantity   Int                @default(0)
+  salesCount      Int                @default(0)
+  totalEarnings   Decimal            @default(0) @db.Decimal(10, 2)
+  status          StoreProductStatus @default(PENDING)
+  rejectionReason String?
+  createdAt       DateTime           @default(now())
+  updatedAt       DateTime           @updatedAt
+
+  orderItems OrderItem[]
+}
+
