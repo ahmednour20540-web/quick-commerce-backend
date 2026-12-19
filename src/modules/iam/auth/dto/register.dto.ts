@@ -1,20 +1,9 @@
-import { IsString, IsNotEmpty, IsOptional, IsEnum } from 'class-validator';
-
-export enum UserRole {
-  CUSTOMER = 'CUSTOMER',
-  MERCHANT = 'MERCHANT',
-  CAPTAIN = 'CAPTAIN',
-  ADMIN = 'ADMIN',
-}
+import { IsString, IsNotEmpty, IsOptional } from 'class-validator';
 
 export class RegisterDto {
   @IsString()
   @IsNotEmpty()
   firebaseIdToken: string;
-
-  @IsEnum(UserRole)
-  @IsNotEmpty()
-  role: UserRole;
 
   @IsString()
   @IsOptional()
@@ -23,8 +12,4 @@ export class RegisterDto {
   @IsString()
   @IsOptional()
   phone?: string;
-
-  @IsString()
-  @IsOptional()
-  password?: string;
 }
