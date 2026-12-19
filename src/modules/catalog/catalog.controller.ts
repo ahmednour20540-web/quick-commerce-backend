@@ -21,19 +21,17 @@ import { FirebaseAuthGuard } from '../../common/guards/firebase-auth.guard';
 import { RolesGuard } from '../../common/guards/roles.guard';
 import { Roles } from '../../common/decorators/roles.decorator';
 
-@Controller('catalog')
+@Controller(['admin/catalog', 'catalog'])
 @UseGuards(FirebaseAuthGuard, RolesGuard)
 @Roles(UserRole.ADMIN)
 export class CatalogController {
   constructor(private readonly catalogService: CatalogService) {}
 
-  // 1. إحصائيات
   @Get('stats')
   async getStats() {
     return this.catalogService.getStats();
   }
 
-  // 2. جلب المنتجات
   @Get('products')
   async getProducts(
     @Query('status') status?: MasterProductStatus,
@@ -42,13 +40,11 @@ export class CatalogController {
     return this.catalogService.getProducts(status, search);
   }
 
-  // 3. إنشاء منتج
   @Post('products')
   async createProduct(@Body() data: Prisma.MasterProductUncheckedCreateInput) {
     return this.catalogService.createProduct(data);
   }
 
-  // 4. تحديث حالة مجموعة (Bulk) - قبل :id/status عشان المسارات متتعارضش
   @Patch('products/bulk-status')
   async bulkUpdateStatus(
     @Body('ids') ids: string[],
@@ -57,7 +53,6 @@ export class CatalogController {
     return this.catalogService.bulkUpdateStatus(ids, status);
   }
 
-  // 5. تحديث حالة منتج واحد
   @Patch('products/:id/status')
   async updateStatus(
     @Param('id') id: string,
@@ -66,7 +61,6 @@ export class CatalogController {
     return this.catalogService.updateStatus(id, status);
   }
 
-  // 6. تعديل منتج
   @Put('products/:id')
   async editProduct(
     @Param('id') id: string,
@@ -75,7 +69,6 @@ export class CatalogController {
     return this.catalogService.editProduct(id, data);
   }
 
-  // 7. رفع الصورة
   @Post('upload')
   @UseInterceptors(FileInterceptor('image'))
   async uploadImage(
@@ -94,13 +87,11 @@ export class CatalogController {
     return this.catalogService.uploadCatalogImage(file, shouldProcess);
   }
 
-  // 8. معالجة جماعية - قبل :id/process عشان المسارات متتعارضش
   @Post('products/process-bulk')
   async bulkProcess(@Body('ids') ids: string[]) {
     return this.catalogService.bulkProcessImages(ids);
   }
 
-  // 9. معالجة صورة منتج واحد
   @Post('products/:id/process')
   async processProduct(@Param('id') id: string) {
     return this.catalogService.processProductImage(id);
