@@ -303,3 +303,112 @@ model StoreProduct {
   orderItems OrderItem[]
 }
 
+
+// ==========================================
+// ORDERS
+// ==========================================
+
+model Order {
+  id                  String         @id @default(uuid())
+  customerId          String
+  customer            Customer       @relation(fields: [customerId], references: [id])
+  merchantId          String
+  merchant            Merchant       @relation(fields: [merchantId], references: [id])
+  captainId           String?
+  captain             Captain?       @relation(fields: [captainId], references: [id])
+  status              OrderStatus    @default(PENDING)
+  captainPhase        CaptainPhase?  @default(SEARCHING)
+  totalPrice          Decimal        @db.Decimal(10, 2)
+  deliveryFee         Decimal        @default(0) @db.Decimal(10, 2)
+  paymentMethod       PaymentMethod  @default(CASH)
+  paymentStatus       PaymentStatus  @default(PENDING)
+  isPaid              Boolean        @default(false)
+  amountToCollect     Decimal        @default(0) @db.Decimal(10, 2)
+  customerPhone       String
+  customerNotes       String?
+  customerLocation    Unsupported("geometry(Point, 4326)")?
+  storeLocation       Unsupported("geometry(Point, 4326)")?
+  deliveryOtp         String?
+  isPickedUpFromStore Boolean        @default(false)
+  estimatedDeliveryAt DateTime?
+  deliveredAt         DateTime?
+  createdAt           DateTime       @default(now())
+  updatedAt           DateTime       @updatedAt
+
+  items    OrderItem[]
+  disputes Dispute[]
+  ratings  Rating[]
+}
+
+model OrderItem {
+  id         String       @id @default(uuid())
+  orderId    String
+  order      Order        @relation(fields: [orderId], references: [id])
+  productId  String
+  product    StoreProduct @relation(fields: [productId], references: [id])
+  quantity   Int
+  unitPrice  Decimal      @db.Decimal(10, 2)
+  totalPrice Decimal      @db.Decimal(10, 2)
+  createdAt  DateTime     @default(now())
+}
+
+// ==========================================
+// STORIES
+// ==========================================
+
+model Story {
+  id              String         @id @default(uuid())
+  merchantId      String
+  merchant        Merchant       @relation(fields: [merchantId], references: [id])
+  mediaUrl        String
+  thumbnailUrl    String?
+  mediaType       StoryMediaType @default(IMAGE)
+  caption         String?
+  linkedProductId String?
+  views           Int            @default(0)
+  clicks          Int            @default(0)
+  status          StoryStatus    @default(PENDING)
+  rejectionReason String?
+  expiresAt       DateTime
+  createdAt       DateTime       @default(now())
+  updatedAt       DateTime       @updatedAt
+
+  storyViews StoryView[]
+}
+
+model StoryView {
+  id         String   @id @default(uuid())
+  storyId    String
+  story      Story    @relation(fields: [storyId], references: [id])
+  customerId String
+  customer   Customer @relation(fields: [customerId], references: [id])
+  viewedAt   DateTime @default(now())
+}
+
+// ==========================================
+// PRESCRIPTIONS
+// ==========================================
+
+model Prescription {
+  id         String             @id @default(uuid())
+  customerId String
+  customer   Customer           @relation(fields: [customerId], references: [id])
+  pharmacyId String
+  pharmacy   Merchant           @relation(fields: [pharmacyId], references: [id])
+  imageUrl   String
+  status     PrescriptionStatus @default(NEW)
+  createdAt  DateTime           @default(now())
+  updatedAt  DateTime           @updatedAt
+
+  items PrescriptionItem[]
+}
+
+model PrescriptionItem {
+  id             String       @id @default(uuid())
+  prescriptionId String
+  prescription   Prescription @relation(fields: [prescriptionId], references: [id])
+  medicineName   String
+  price          Decimal      @db.Decimal(10, 2)
+  quantity       Int
+  createdAt      DateTime     @default(now())
+}
