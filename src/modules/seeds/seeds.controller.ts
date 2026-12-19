@@ -1,4 +1,4 @@
-import { Controller, Get, Post, Body } from '@nestjs/common';
+import { Controller, Get, Query } from '@nestjs/common';
 import { SeedsService } from './seeds.service';
 
 @Controller('seeds')
@@ -10,12 +10,12 @@ export class SeedsController {
     return this.seedsService.seedCategories();
   }
 
-  @Post('admin')
+  @Get('admin')
   async seedAdmin(
-    @Body('firebaseUid') firebaseUid: string,
-    @Body('phone') phone: string,
-    @Body('name') name: string,
+    @Query('uid') uid: string,
+    @Query('phone') phone: string,
+    @Query('name') name: string,
   ) {
-    return this.seedsService.seedAdmin(firebaseUid, phone, name);
+    return this.seedsService.seedAdmin(uid, phone, name);
   }
 }
