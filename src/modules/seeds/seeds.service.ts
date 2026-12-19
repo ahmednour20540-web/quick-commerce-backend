@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { ConflictException, Injectable } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 
 @Injectable()
@@ -6,7 +6,6 @@ export class SeedsService {
   constructor(private readonly prisma: PrismaService) {}
 
   async seedCategories() {
-    // 1. إضافة الفئات الرئيسية
     const grocery = await this.prisma.masterCategory.upsert({
       where: { id: '11111111-1111-1111-1111-111111111111' },
       update: {},
@@ -37,7 +36,6 @@ export class SeedsService {
       },
     });
 
-    // 2. إضافة الفئات الفرعية
     await this.prisma.subCategory.createMany({
       data: [
         { masterCategoryId: grocery.id, name: 'خضار وفواكه', imageUrl: 'https://example.com/veg.png' },
@@ -56,5 +54,48 @@ export class SeedsService {
       masterCategoriesCount: 3,
       subCategoriesCount: 7,
     };
+  }
+
+  /**
+   * إنشاء حساب Admin حقيقي في الداتابيز.
+   * بيتحول من Firebase UID (اللي اتعمل في Console).
+   */
+  async seedAdmin(firebaseUid: string, phone: string, name: string) {
+    if (!firebaseUid || !phone || !name) {
+      throw new ConflictException('firebaseUid, phone, and name are required');
+    }
+
+    const existing = await this.prisma.user.findUnique({
+      where: { firebaseUid },
+    });
+
+    if (existing) {
+      if (existing.role === 'ADMIN') {
+        return { message: 'Admin already exists', user: existing };
+      }
+      throw new ConflictException('User exists with a different role');
+    }
+
+    const user = await this.prisma.$transaction(async (tx) => {
+      const u = await tx.user.create({
+        data: {
+          firebaseUid,
+          name,
+          phone,
+          role: 'ADMIN',
+        },
+      });
+
+      await tx.admin.create({
+        data: {
+          userId: u.id,
+          adminRole: 'SUPER_ADMIN',
+        },
+      });
+
+      return u;
+    });
+
+    return { message: 'Admin seeded successfully', user };
   }
 }
