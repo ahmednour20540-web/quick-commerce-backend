@@ -4,6 +4,7 @@ import { PrismaModule } from './prisma/prisma.module';
 import { FirebaseModule } from './firebase/firebase.module';
 import { SeedsModule } from './modules/seeds/seeds.module';
 import { CatalogModule } from './modules/catalog/catalog.module';
+import { AuthModule } from './modules/iam/auth/auth.module';
 
 @Module({
   imports: [
@@ -12,6 +13,7 @@ import { CatalogModule } from './modules/catalog/catalog.module';
     FirebaseModule,
     SeedsModule,
     CatalogModule,
+    AuthModule,
   ],
 })
 export class AppModule {}
