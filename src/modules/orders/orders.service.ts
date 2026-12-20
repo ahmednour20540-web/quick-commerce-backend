@@ -7,11 +7,7 @@ import {
   Logger,
 } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
-import {
-  Prisma,
-  OrderStatus,
-  CaptainPhase,
-} from '@prisma/client';
+import { OrderStatus } from '@prisma/client';
 
 @Injectable()
 export class OrdersService {
@@ -61,7 +57,6 @@ export class OrdersService {
   async create(uid: string, data: any) {
     const customerId = await this.getCustomerIdByUid(uid);
 
-    // 1. Validate store
     const store = await this.prisma.merchant.findUnique({
       where: { id: data.storeId },
     });
@@ -69,7 +64,6 @@ export class OrdersService {
       throw new BadRequestException('Store is not available');
     }
 
-    // 2. Validate items
     if (!data.items?.length) {
       throw new BadRequestException('No items provided');
     }
@@ -83,7 +77,6 @@ export class OrdersService {
       throw new BadRequestException('Some products not found in store');
     }
 
-    // 3. Validate each product + compute total
     let totalPrice = 0;
     const orderItemsData: any[] = [];
     for (const item of data.items) {
@@ -106,14 +99,12 @@ export class OrdersService {
       });
     }
 
-    // 4. Check min order amount
     if (totalPrice < Number(store.minOrderAmount)) {
       throw new BadRequestException(
         `Minimum order amount is ${store.minOrderAmount}`,
       );
     }
 
-    // 5. Compute fees + ETA
     const deliveryFee = Number(store.deliveryFee);
     const paymentMethod = data.paymentMethod || 'CASH';
     const amountToCollect =
@@ -127,7 +118,6 @@ export class OrdersService {
       include: { user: true },
     });
 
-    // 6. Create order
     const order = await this.prisma.order.create({
       data: {
         customerId,
@@ -148,7 +138,6 @@ export class OrdersService {
       include: { items: true, merchant: true },
     });
 
-    // 7. Set customer location (PostGIS)
     if (data.lat && data.lng) {
       await this.prisma.$executeRaw`
         UPDATE "Order"
@@ -157,7 +146,6 @@ export class OrdersService {
       `;
     }
 
-    // 8. Copy store location
     await this.prisma.$executeRaw`
       UPDATE "Order"
       SET "storeLocation" = (SELECT location FROM "Merchant" WHERE id = ${data.storeId})
@@ -357,7 +345,16 @@ export class OrdersService {
   // CAPTAIN
   // ============================================
 
-  async captainAvailableOrders(page: number = 1, limit: number = 10) {
+  /**
+   * Get available orders for captain (READY + captainId NULL)
+   * With optional distance calculation using PostGIS.
+   */
+  async captainAvailableOrders(
+    page: number = 1,
+    limit: number = 10,
+    lat?: number,
+    lng?: number,
+  ) {
     const skip = (page - 1) * limit;
     const where: any = { status: 'READY', captainId: null };
 
@@ -375,20 +372,102 @@ export class OrdersService {
           },
           items: { include: { product: true } },
         },
-        orderBy: { createdAt: 'asc' }, // FIFO
+        orderBy: { createdAt: 'asc' },
         skip,
         take: limit,
       }),
       this.prisma.order.count({ where }),
     ]);
 
-    return { items, total, page, limit };
+    // Compute distances if captain location provided
+    if (items.length > 0 && lat !== undefined && lng !== undefined) {
+      const orderIds = items.map((i) => i.id);
+      const distances = await this.prisma.$queryRaw<any[]>`
+        SELECT
+          o.id,
+          CASE
+            WHEN m.location IS NOT NULL THEN
+              ST_Distance(
+                m.location::geography,
+                ST_SetSRID(ST_MakePoint(${lng}::float, ${lat}::float), 4326)::geography
+              ) / 1000.0
+            ELSE NULL
+          END AS "distanceToStore",
+          CASE
+            WHEN o."storeLocation" IS NOT NULL AND o."customerLocation" IS NOT NULL THEN
+              ST_Distance(
+                o."storeLocation"::geography,
+                o."customerLocation"::geography
+              ) / 1000.0
+            ELSE NULL
+          END AS "distanceToCustomer",
+          CASE WHEN o."storeLocation" IS NOT NULL THEN ST_Y(o."storeLocation"::geometry) ELSE NULL END AS "storeLat",
+          CASE WHEN o."storeLocation" IS NOT NULL THEN ST_X(o."storeLocation"::geometry) ELSE NULL END AS "storeLng",
+          CASE WHEN o."customerLocation" IS NOT NULL THEN ST_Y(o."customerLocation"::geometry) ELSE NULL END AS "customerLat",
+          CASE WHEN o."customerLocation" IS NOT NULL THEN ST_X(o."customerLocation"::geometry) ELSE NULL END AS "customerLng"
+        FROM "Order" o
+        INNER JOIN "Merchant" m ON m.id = o."merchantId"
+        WHERE o.id = ANY(${orderIds}::text[])
+      `;
+
+      const distMap = new Map(distances.map((d) => [d.id, d]));
+      return {
+        items: items.map((i) => {
+          const d = distMap.get(i.id) || {};
+          return {
+            ...i,
+            distanceToStore: d.distanceToStore ?? null,
+            distanceToCustomer: d.distanceToCustomer ?? null,
+            storeLat: d.storeLat ?? null,
+            storeLng: d.storeLng ?? null,
+            customerLat: d.customerLat ?? null,
+            customerLng: d.customerLng ?? null,
+          };
+        }),
+        total,
+        page,
+        limit,
+      };
+    }
+
+    return {
+      items: items.map((i) => ({
+        ...i,
+        distanceToStore: null,
+        distanceToCustomer: null,
+        storeLat: null,
+        storeLng: null,
+        customerLat: null,
+        customerLng: null,
+      })),
+      total,
+      page,
+      limit,
+    };
   }
 
+  /**
+   * Captain accepts a READY order.
+   * - Prevents double accept (captain has an active order)
+   * - Uses atomic DB lock to prevent 2 captains accepting same order
+   */
   async captainAccept(uid: string, id: string) {
     const captainId = await this.getCaptainIdByUid(uid);
 
-    // DB Locking: UPDATE WHERE captainId IS NULL
+    // 1. Prevent double accept
+    const activeOrderCount = await this.prisma.order.count({
+      where: {
+        captainId,
+        status: { in: ['ASSIGNED', 'PICKED_UP', 'ON_THE_WAY'] },
+      },
+    });
+    if (activeOrderCount > 0) {
+      throw new ConflictException(
+        'Captain already has an active order. Complete it first.',
+      );
+    }
+
+    // 2. Atomic DB lock
     const affected = await this.prisma.$executeRaw`
       UPDATE "Order"
       SET "captainId" = ${captainId},
@@ -409,6 +488,34 @@ export class OrdersService {
     return this.prisma.order.findUnique({ where: { id } });
   }
 
+  /**
+   * Captain starts delivery (PICKED_UP → ON_THE_WAY)
+   */
+  async captainStartDelivery(uid: string, id: string) {
+    const captainId = await this.getCaptainIdByUid(uid);
+    const order = await this.prisma.order.findFirst({
+      where: { id, captainId },
+    });
+    if (!order) throw new NotFoundException('Order not found');
+
+    if (order.status !== 'PICKED_UP') {
+      throw new BadRequestException(
+        'Order must be PICKED_UP before starting delivery',
+      );
+    }
+
+    return this.prisma.order.update({
+      where: { id },
+      data: {
+        status: 'ON_THE_WAY',
+        captainPhase: 'ON_THE_WAY',
+      },
+    });
+  }
+
+  /**
+   * Captain delivers order (ON_THE_WAY → DELIVERED) - requires OTP
+   */
   async captainDeliver(uid: string, id: string, otp: string) {
     const captainId = await this.getCaptainIdByUid(uid);
     const order = await this.prisma.order.findFirst({
@@ -416,14 +523,13 @@ export class OrdersService {
     });
     if (!order) throw new NotFoundException('Order not found');
 
-    if (!['PICKED_UP', 'ON_THE_WAY'].includes(order.status)) {
-      throw new BadRequestException('Order is not in delivery stage');
+    if (order.status !== 'ON_THE_WAY') {
+      throw new BadRequestException('Order must be ON_THE_WAY to deliver');
     }
     if (order.deliveryOtp !== otp) {
       throw new BadRequestException('Invalid OTP');
     }
 
-    // Transaction: update order + stats
     return this.prisma.$transaction(async (tx) => {
       const updated = await tx.order.update({
         where: { id },
@@ -431,12 +537,12 @@ export class OrdersService {
           status: 'DELIVERED',
           captainPhase: 'COMPLETED',
           deliveredAt: new Date(),
-          paymentStatus: order.paymentMethod === 'CASH' ? 'PAID' : order.paymentStatus,
+          paymentStatus:
+            order.paymentMethod === 'CASH' ? 'PAID' : order.paymentStatus,
           isPaid: true,
         },
       });
 
-      // Update product stats
       const items = await tx.orderItem.findMany({ where: { orderId: id } });
       for (const item of items) {
         await tx.storeProduct.update({
@@ -449,7 +555,6 @@ export class OrdersService {
         });
       }
 
-      // Update captain earnings
       const captainUpdate: any = {
         totalEarnings: { increment: order.deliveryFee },
       };
