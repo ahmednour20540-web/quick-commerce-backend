@@ -21,7 +21,6 @@
   "exclude": [
     "node_modules",
     "dist",
-    "src/modules/stores",
     "src/modules/products",
     "src/modules/captains",
     "src/modules/orders",
