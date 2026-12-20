@@ -8,6 +8,7 @@ import { AuthModule } from './modules/iam/auth/auth.module';
 import { CategoriesModule } from './modules/categories/categories.module';
 import { StoresModule } from './modules/stores/stores.module';
 import { StoreProductsModule } from './modules/store-products/store-products.module';
+import { OrdersModule } from './modules/orders/orders.module';
 
 @Module({
   imports: [
@@ -20,6 +21,7 @@ import { StoreProductsModule } from './modules/store-products/store-products.mod
     CategoriesModule,
     StoresModule,
     StoreProductsModule,
+    OrdersModule,
   ],
 })
 export class AppModule {}
