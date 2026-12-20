@@ -1,26 +1,173 @@
-import { Controller, Get, Post, Body, Param } from '@nestjs/common';
+import {
+  Controller,
+  Get,
+  Post,
+  Patch,
+  Body,
+  Param,
+  Query,
+  Req,
+  UseGuards,
+} from '@nestjs/common';
 import { OrdersService } from './orders.service';
-import { CreateOrderDto } from './dto/create-order.dto';
+import { OrderStatus, UserRole } from '@prisma/client';
+import { FirebaseAuthGuard } from '../../common/guards/firebase-auth.guard';
+import { RolesGuard } from '../../common/guards/roles.guard';
+import { Roles } from '../../common/decorators/roles.decorator';
 
+// ==========================================
+// CUSTOMER ORDERS
+// ==========================================
 @Controller('orders')
+@UseGuards(FirebaseAuthGuard, RolesGuard)
+@Roles(UserRole.CUSTOMER)
 export class OrdersController {
   constructor(private readonly ordersService: OrdersService) {}
 
   @Post()
-  async create(
-    @Body('customerId') customerId: string, // مؤقتاً بنبعتها في الـ Body لحد ما نربط الـ Auth
-    @Body() dto: CreateOrderDto,
-  ) {
-    return this.ordersService.create(customerId, dto);
+  async create(@Req() req: any, @Body() data: any) {
+    return this.ordersService.create(req.user.uid, data);
   }
 
-  @Get('customer/:customerId')
-  async getCustomerOrders(@Param('customerId') customerId: string) {
-    return this.ordersService.getCustomerOrders(customerId);
+  @Get('customer')
+  async list(@Req() req: any) {
+    return this.ordersService.listByCustomer(req.user.uid);
   }
 
   @Get(':id')
-  async findOne(@Param('id') id: string) {
-    return this.ordersService.findOne(id);
+  async getOne(@Req() req: any, @Param('id') id: string) {
+    return this.ordersService.getOne(req.user.uid, id, 'CUSTOMER');
+  }
+
+  @Patch(':id/cancel')
+  async cancel(@Req() req: any, @Param('id') id: string) {
+    return this.ordersService.cancel(req.user.uid, id);
+  }
+}
+
+// ==========================================
+// MERCHANT ORDERS
+// ==========================================
+@Controller('merchant/orders')
+@UseGuards(FirebaseAuthGuard, RolesGuard)
+@Roles(UserRole.MERCHANT)
+export class MerchantOrdersController {
+  constructor(private readonly ordersService: OrdersService) {}
+
+  @Get()
+  async list(@Req() req: any, @Query('status') status?: OrderStatus) {
+    return this.ordersService.merchantList(req.user.uid, status);
+  }
+
+  @Get(':id')
+  async getOne(@Req() req: any, @Param('id') id: string) {
+    return this.ordersService.merchantGetOne(req.user.uid, id);
+  }
+
+  @Post(':id/accept')
+  async accept(@Req() req: any, @Param('id') id: string) {
+    return this.ordersService.merchantAccept(req.user.uid, id);
+  }
+
+  @Post(':id/reject')
+  async reject(
+    @Req() req: any,
+    @Param('id') id: string,
+    @Body('reason') reason: string,
+  ) {
+    return this.ordersService.merchantReject(req.user.uid, id, reason);
+  }
+
+  @Post(':id/ready')
+  async ready(@Req() req: any, @Param('id') id: string) {
+    return this.ordersService.merchantReady(req.user.uid, id);
+  }
+
+  @Post(':id/confirm-handover')
+  async confirmHandover(
+    @Req() req: any,
+    @Param('id') id: string,
+    @Body('otp') otp: string,
+  ) {
+    return this.ordersService.merchantConfirmHandover(req.user.uid, id, otp);
+  }
+}
+
+// ==========================================
+// CAPTAIN ORDERS
+// ==========================================
+@Controller('captains/orders')
+@UseGuards(FirebaseAuthGuard, RolesGuard)
+@Roles(UserRole.CAPTAIN)
+export class CaptainOrdersController {
+  constructor(private readonly ordersService: OrdersService) {}
+
+  @Get('available')
+  async available(
+    @Query('page') page?: string,
+    @Query('limit') limit?: string,
+  ) {
+    const p = page ? parseInt(page) : 1;
+    const l = limit ? parseInt(limit) : 10;
+    return this.ordersService.captainAvailableOrders(p, l);
+  }
+
+  @Post(':id/accept')
+  async accept(@Req() req: any, @Param('id') id: string) {
+    return this.ordersService.captainAccept(req.user.uid, id);
+  }
+
+  @Post(':id/deliver')
+  async deliver(
+    @Req() req: any,
+    @Param('id') id: string,
+    @Body('otp') otp: string,
+  ) {
+    return this.ordersService.captainDeliver(req.user.uid, id, otp);
+  }
+}
+
+// ==========================================
+// ADMIN ORDERS
+// ==========================================
+@Controller('admin')
+@UseGuards(FirebaseAuthGuard, RolesGuard)
+@Roles(UserRole.ADMIN)
+export class AdminOrdersController {
+  constructor(private readonly ordersService: OrdersService) {}
+
+  @Get('orders/live')
+  async live() {
+    return this.ordersService.adminLiveOrders();
+  }
+
+  @Get('orders')
+  async list(
+    @Query('status') status?: OrderStatus,
+    @Query('merchantId') merchantId?: string,
+    @Query('captainId') captainId?: string,
+  ) {
+    return this.ordersService.adminList(status, merchantId, captainId);
+  }
+
+  @Get('orders/:id')
+  async getOne(@Param('id') id: string) {
+    return this.ordersService.adminGetOne(id);
+  }
+
+  @Patch('orders/:id/status')
+  async updateStatus(
+    @Param('id') id: string,
+    @Body('status') status: OrderStatus,
+  ) {
+    return this.ordersService.adminUpdateStatus(id, status);
+  }
+
+  @Post('operations/assign-captain')
+  async assignCaptain(
+    @Body('orderId') orderId: string,
+    @Body('captainId') captainId: string,
+  ) {
+    return this.ordersService.adminAssignCaptain(orderId, captainId);
   }
 }
