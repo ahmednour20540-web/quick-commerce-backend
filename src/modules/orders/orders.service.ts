@@ -1,88 +1,572 @@
-import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
+import {
+  Injectable,
+  NotFoundException,
+  ForbiddenException,
+  BadRequestException,
+  ConflictException,
+  Logger,
+} from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
-import { CreateOrderDto } from './dto/create-order.dto';
-import { OrderStatus } from '@prisma/client';
+import {
+  Prisma,
+  OrderStatus,
+  CaptainPhase,
+} from '@prisma/client';
 
 @Injectable()
 export class OrdersService {
+  private readonly logger = new Logger(OrdersService.name);
+
   constructor(private readonly prisma: PrismaService) {}
 
-  async create(customerId: string, dto: CreateOrderDto) {
-    // 1. نتأكد إن المتجر موجود
-    const store = await this.prisma.store.findUnique({
-      where: { id: dto.storeId },
-    });
-    if (!store) throw new NotFoundException('Store not found');
+  // ============================================
+  // HELPERS
+  // ============================================
 
-    // 2. نجيب المنتجات من الداتابيز عشان نعرف أسعارها الحقيقية
-    const productIds = dto.items.map((item) => item.productId);
-    const products = await this.prisma.product.findMany({
-      where: { id: { in: productIds }, storeId: dto.storeId },
-    });
+  private generateOtp(): string {
+    return Math.floor(1000 + Math.random() * 9000).toString();
+  }
 
-    if (products.length !== dto.items.length) {
-      throw new BadRequestException('Some products are invalid or do not belong to this store');
+  private async getCustomerIdByUid(uid: string): Promise<string> {
+    const user = await this.prisma.user.findUnique({
+      where: { firebaseUid: uid },
+      include: { customer: true },
+    });
+    if (!user?.customer) throw new ForbiddenException('Customer not found');
+    return user.customer.id;
+  }
+
+  private async getMerchantIdByUid(uid: string): Promise<string> {
+    const user = await this.prisma.user.findUnique({
+      where: { firebaseUid: uid },
+      include: { merchant: true },
+    });
+    if (!user?.merchant) throw new ForbiddenException('Merchant not found');
+    return user.merchant.id;
+  }
+
+  private async getCaptainIdByUid(uid: string): Promise<string> {
+    const user = await this.prisma.user.findUnique({
+      where: { firebaseUid: uid },
+      include: { captain: true },
+    });
+    if (!user?.captain) throw new ForbiddenException('Captain not found');
+    return user.captain.id;
+  }
+
+  // ============================================
+  // CUSTOMER
+  // ============================================
+
+  async create(uid: string, data: any) {
+    const customerId = await this.getCustomerIdByUid(uid);
+
+    // 1. Validate store
+    const store = await this.prisma.merchant.findUnique({
+      where: { id: data.storeId },
+    });
+    if (!store || store.status !== 'APPROVED' || !store.isOpen) {
+      throw new BadRequestException('Store is not available');
     }
 
-    // 3. نحسب إجمالي الفاتورة
-    let totalAmount = 0;
-    const orderItemsData = dto.items.map((item) => {
+    // 2. Validate items
+    if (!data.items?.length) {
+      throw new BadRequestException('No items provided');
+    }
+
+    const productIds = data.items.map((i: any) => i.productId);
+    const products = await this.prisma.storeProduct.findMany({
+      where: { id: { in: productIds }, merchantId: data.storeId },
+    });
+
+    if (products.length !== data.items.length) {
+      throw new BadRequestException('Some products not found in store');
+    }
+
+    // 3. Validate each product + compute total
+    let totalPrice = 0;
+    const orderItemsData: any[] = [];
+    for (const item of data.items) {
       const product = products.find((p) => p.id === item.productId);
       if (!product) throw new BadRequestException('Product not found');
-      
-      const itemTotal = Number(product.price) * item.quantity;
-      totalAmount += itemTotal;
+      if (product.status !== 'APPROVED' || !product.isAvailable) {
+        throw new BadRequestException(`Product ${product.name} is not available`);
+      }
+      if (product.stockQuantity < item.quantity) {
+        throw new BadRequestException(`Insufficient stock for ${product.name}`);
+      }
 
-      return {
+      const itemTotal = Number(product.price) * item.quantity;
+      totalPrice += itemTotal;
+      orderItemsData.push({
         productId: product.id,
         quantity: item.quantity,
         unitPrice: product.price,
         totalPrice: itemTotal,
-      };
-    });
-
-    // 4. نحسب الـ ETA (مبدئياً 30 دقيقة من دلوقتي)
-    const estimatedDeliveryAt = new Date(Date.now() + 30 * 60000);
-
-    // 5. ننشئ الأوردر في الداتابيز (Transaction عشان لو حصل خطأ يتراجع)
-    const order = await this.prisma.$transaction(async (tx) => {
-      const newOrder = await tx.order.create({
-        data: {
-          customerId,
-          storeId: dto.storeId,
-          totalAmount,
-          deliveryAddress: dto.deliveryAddress,
-          estimatedDeliveryAt,
-          status: OrderStatus.PENDING,
-          items: {
-            create: orderItemsData,
-          },
-        },
-        include: { items: true },
       });
+    }
 
-      return newOrder;
+    // 4. Check min order amount
+    if (totalPrice < Number(store.minOrderAmount)) {
+      throw new BadRequestException(
+        `Minimum order amount is ${store.minOrderAmount}`,
+      );
+    }
+
+    // 5. Compute fees + ETA
+    const deliveryFee = Number(store.deliveryFee);
+    const paymentMethod = data.paymentMethod || 'CASH';
+    const amountToCollect =
+      paymentMethod === 'CASH' ? totalPrice + deliveryFee : 0;
+    const estimatedDeliveryAt = new Date(
+      Date.now() + (store.estimatedPrepTimeMinutes + 20) * 60000,
+    );
+
+    const customer = await this.prisma.customer.findUnique({
+      where: { id: customerId },
+      include: { user: true },
     });
+
+    // 6. Create order
+    const order = await this.prisma.order.create({
+      data: {
+        customerId,
+        merchantId: data.storeId,
+        status: 'PENDING',
+        captainPhase: 'SEARCHING',
+        totalPrice,
+        deliveryFee,
+        paymentMethod,
+        paymentStatus: 'PENDING',
+        isPaid: false,
+        amountToCollect,
+        customerPhone: data.customerPhone || customer?.user.phone || '',
+        customerNotes: data.customerNotes,
+        estimatedDeliveryAt,
+        items: { create: orderItemsData },
+      },
+      include: { items: true, merchant: true },
+    });
+
+    // 7. Set customer location (PostGIS)
+    if (data.lat && data.lng) {
+      await this.prisma.$executeRaw`
+        UPDATE "Order"
+        SET "customerLocation" = ST_SetSRID(ST_MakePoint(${data.lng}::float, ${data.lat}::float), 4326)
+        WHERE id = ${order.id};
+      `;
+    }
+
+    // 8. Copy store location
+    await this.prisma.$executeRaw`
+      UPDATE "Order"
+      SET "storeLocation" = (SELECT location FROM "Merchant" WHERE id = ${data.storeId})
+      WHERE id = ${order.id};
+    `;
 
     return order;
   }
 
-  // جلب طلبات العميل
-  async getCustomerOrders(customerId: string) {
+  async listByCustomer(uid: string) {
+    const customerId = await this.getCustomerIdByUid(uid);
     return this.prisma.order.findMany({
       where: { customerId },
-      include: { items: { include: { product: true } }, store: true },
+      include: {
+        items: { include: { product: true } },
+        merchant: { select: { id: true, storeName: true, logoUrl: true } },
+        captain: {
+          select: { id: true, user: { select: { name: true, phone: true } } },
+        },
+      },
       orderBy: { createdAt: 'desc' },
     });
   }
 
-  // جلب أوردر واحد
-  async findOne(id: string) {
+  async getOne(
+    uid: string,
+    id: string,
+    role: 'CUSTOMER' | 'MERCHANT' | 'CAPTAIN' | 'ADMIN',
+  ) {
     const order = await this.prisma.order.findUnique({
       where: { id },
-      include: { items: { include: { product: true } }, store: true, captain: true },
+      include: {
+        items: { include: { product: true } },
+        merchant: { select: { id: true, storeName: true } },
+        captain: {
+          select: { id: true, user: { select: { name: true, phone: true } } },
+        },
+      },
+    });
+    if (!order) throw new NotFoundException('Order not found');
+
+    if (role === 'CUSTOMER') {
+      const customerId = await this.getCustomerIdByUid(uid);
+      if (order.customerId !== customerId)
+        throw new ForbiddenException('Access denied');
+    } else if (role === 'MERCHANT') {
+      const merchantId = await this.getMerchantIdByUid(uid);
+      if (order.merchantId !== merchantId)
+        throw new ForbiddenException('Access denied');
+    } else if (role === 'CAPTAIN') {
+      const captainId = await this.getCaptainIdByUid(uid);
+      if (order.captainId !== captainId)
+        throw new ForbiddenException('Access denied');
+    }
+
+    return order;
+  }
+
+  async cancel(uid: string, id: string) {
+    const customerId = await this.getCustomerIdByUid(uid);
+    const order = await this.prisma.order.findUnique({ where: { id } });
+    if (!order) throw new NotFoundException('Order not found');
+    if (order.customerId !== customerId)
+      throw new ForbiddenException('Access denied');
+
+    if (!['PENDING', 'PREPARING'].includes(order.status)) {
+      throw new BadRequestException('Cannot cancel order at this stage');
+    }
+
+    return this.prisma.order.update({
+      where: { id },
+      data: { status: 'CANCELLED' },
+    });
+  }
+
+  // ============================================
+  // MERCHANT
+  // ============================================
+
+  async merchantList(uid: string, status?: OrderStatus) {
+    const merchantId = await this.getMerchantIdByUid(uid);
+    const where: any = { merchantId };
+    if (status) where.status = status;
+
+    return this.prisma.order.findMany({
+      where,
+      include: {
+        items: { include: { product: true } },
+        customer: {
+          select: { id: true, user: { select: { name: true, phone: true } } },
+        },
+        captain: {
+          select: { id: true, user: { select: { name: true, phone: true } } },
+        },
+      },
+      orderBy: { createdAt: 'desc' },
+    });
+  }
+
+  async merchantGetOne(uid: string, id: string) {
+    const merchantId = await this.getMerchantIdByUid(uid);
+    const order = await this.prisma.order.findFirst({
+      where: { id, merchantId },
+      include: {
+        items: { include: { product: true } },
+        customer: {
+          select: { id: true, user: { select: { name: true, phone: true } } },
+        },
+        captain: {
+          select: { id: true, user: { select: { name: true, phone: true } } },
+        },
+      },
     });
     if (!order) throw new NotFoundException('Order not found');
     return order;
+  }
+
+  async merchantAccept(uid: string, id: string) {
+    const merchantId = await this.getMerchantIdByUid(uid);
+    const order = await this.prisma.order.findFirst({
+      where: { id, merchantId },
+    });
+    if (!order) throw new NotFoundException('Order not found');
+    if (order.status !== 'PENDING') {
+      throw new BadRequestException('Order is not pending');
+    }
+
+    return this.prisma.order.update({
+      where: { id },
+      data: { status: 'PREPARING' },
+    });
+  }
+
+  async merchantReject(uid: string, id: string, reason: string) {
+    const merchantId = await this.getMerchantIdByUid(uid);
+    const order = await this.prisma.order.findFirst({
+      where: { id, merchantId },
+    });
+    if (!order) throw new NotFoundException('Order not found');
+    if (!['PENDING', 'PREPARING'].includes(order.status)) {
+      throw new BadRequestException('Cannot reject order at this stage');
+    }
+
+    return this.prisma.order.update({
+      where: { id },
+      data: { status: 'REJECTED' },
+    });
+  }
+
+  async merchantReady(uid: string, id: string) {
+    const merchantId = await this.getMerchantIdByUid(uid);
+    const order = await this.prisma.order.findFirst({
+      where: { id, merchantId },
+    });
+    if (!order) throw new NotFoundException('Order not found');
+    if (order.status !== 'PREPARING') {
+      throw new BadRequestException('Order must be PREPARING');
+    }
+
+    const otp = this.generateOtp();
+
+    return this.prisma.order.update({
+      where: { id },
+      data: { status: 'READY', deliveryOtp: otp },
+    });
+  }
+
+  async merchantConfirmHandover(uid: string, id: string, otp: string) {
+    const merchantId = await this.getMerchantIdByUid(uid);
+    const order = await this.prisma.order.findFirst({
+      where: { id, merchantId },
+    });
+    if (!order) throw new NotFoundException('Order not found');
+    if (order.status !== 'ASSIGNED') {
+      throw new BadRequestException(
+        'Order must be ASSIGNED (captain accepted) for handover',
+      );
+    }
+    if (!order.captainId) {
+      throw new BadRequestException('No captain assigned');
+    }
+    if (order.deliveryOtp !== otp) {
+      throw new BadRequestException('Invalid OTP');
+    }
+
+    return this.prisma.order.update({
+      where: { id },
+      data: {
+        status: 'PICKED_UP',
+        isPickedUpFromStore: true,
+        captainPhase: 'HANDED_OVER',
+      },
+    });
+  }
+
+  // ============================================
+  // CAPTAIN
+  // ============================================
+
+  async captainAvailableOrders(page: number = 1, limit: number = 10) {
+    const skip = (page - 1) * limit;
+    const where: any = { status: 'READY', captainId: null };
+
+    const [items, total] = await Promise.all([
+      this.prisma.order.findMany({
+        where,
+        include: {
+          merchant: {
+            select: {
+              id: true,
+              storeName: true,
+              address: true,
+              logoUrl: true,
+            },
+          },
+          items: { include: { product: true } },
+        },
+        orderBy: { createdAt: 'asc' }, // FIFO
+        skip,
+        take: limit,
+      }),
+      this.prisma.order.count({ where }),
+    ]);
+
+    return { items, total, page, limit };
+  }
+
+  async captainAccept(uid: string, id: string) {
+    const captainId = await this.getCaptainIdByUid(uid);
+
+    // DB Locking: UPDATE WHERE captainId IS NULL
+    const affected = await this.prisma.$executeRaw`
+      UPDATE "Order"
+      SET "captainId" = ${captainId},
+          status = 'ASSIGNED',
+          "captainPhase" = 'ASSIGNED',
+          "updatedAt" = NOW()
+      WHERE id = ${id}
+        AND "captainId" IS NULL
+        AND status = 'READY';
+    `;
+
+    if (affected === 0) {
+      throw new ConflictException(
+        'Order already accepted or no longer available',
+      );
+    }
+
+    return this.prisma.order.findUnique({ where: { id } });
+  }
+
+  async captainDeliver(uid: string, id: string, otp: string) {
+    const captainId = await this.getCaptainIdByUid(uid);
+    const order = await this.prisma.order.findFirst({
+      where: { id, captainId },
+    });
+    if (!order) throw new NotFoundException('Order not found');
+
+    if (!['PICKED_UP', 'ON_THE_WAY'].includes(order.status)) {
+      throw new BadRequestException('Order is not in delivery stage');
+    }
+    if (order.deliveryOtp !== otp) {
+      throw new BadRequestException('Invalid OTP');
+    }
+
+    // Transaction: update order + stats
+    return this.prisma.$transaction(async (tx) => {
+      const updated = await tx.order.update({
+        where: { id },
+        data: {
+          status: 'DELIVERED',
+          captainPhase: 'COMPLETED',
+          deliveredAt: new Date(),
+          paymentStatus: order.paymentMethod === 'CASH' ? 'PAID' : order.paymentStatus,
+          isPaid: true,
+        },
+      });
+
+      // Update product stats
+      const items = await tx.orderItem.findMany({ where: { orderId: id } });
+      for (const item of items) {
+        await tx.storeProduct.update({
+          where: { id: item.productId },
+          data: {
+            salesCount: { increment: item.quantity },
+            totalEarnings: { increment: item.totalPrice },
+            stockQuantity: { decrement: item.quantity },
+          },
+        });
+      }
+
+      // Update captain earnings
+      const captainUpdate: any = {
+        totalEarnings: { increment: order.deliveryFee },
+      };
+      if (order.paymentMethod === 'CASH') {
+        captainUpdate.currentCashInHand = {
+          increment: order.amountToCollect,
+        };
+      }
+      await tx.captain.update({
+        where: { id: captainId },
+        data: captainUpdate,
+      });
+
+      return updated;
+    });
+  }
+
+  // ============================================
+  // ADMIN
+  // ============================================
+
+  async adminLiveOrders() {
+    return this.prisma.order.findMany({
+      where: {
+        status: {
+          in: [
+            'PENDING',
+            'PREPARING',
+            'READY',
+            'ASSIGNED',
+            'PICKED_UP',
+            'ON_THE_WAY',
+          ],
+        },
+      },
+      include: {
+        items: { include: { product: true } },
+        merchant: { select: { id: true, storeName: true } },
+        captain: {
+          select: { id: true, user: { select: { name: true, phone: true } } },
+        },
+        customer: {
+          select: { id: true, user: { select: { name: true, phone: true } } },
+        },
+      },
+      orderBy: { createdAt: 'desc' },
+    });
+  }
+
+  async adminList(
+    status?: OrderStatus,
+    merchantId?: string,
+    captainId?: string,
+  ) {
+    const where: any = {};
+    if (status) where.status = status;
+    if (merchantId) where.merchantId = merchantId;
+    if (captainId) where.captainId = captainId;
+
+    return this.prisma.order.findMany({
+      where,
+      include: {
+        items: { include: { product: true } },
+        merchant: { select: { id: true, storeName: true } },
+        captain: {
+          select: { id: true, user: { select: { name: true, phone: true } } },
+        },
+        customer: {
+          select: { id: true, user: { select: { name: true, phone: true } } },
+        },
+      },
+      orderBy: { createdAt: 'desc' },
+      take: 100,
+    });
+  }
+
+  async adminGetOne(id: string) {
+    const order = await this.prisma.order.findUnique({
+      where: { id },
+      include: {
+        items: { include: { product: true } },
+        merchant: true,
+        captain: { include: { user: true } },
+        customer: { include: { user: true } },
+      },
+    });
+    if (!order) throw new NotFoundException('Order not found');
+    return order;
+  }
+
+  async adminAssignCaptain(id: string, captainId: string) {
+    const order = await this.prisma.order.findUnique({ where: { id } });
+    if (!order) throw new NotFoundException('Order not found');
+    if (order.captainId) {
+      throw new ConflictException('Order already has a captain');
+    }
+
+    const captain = await this.prisma.captain.findUnique({
+      where: { id: captainId },
+    });
+    if (!captain) throw new NotFoundException('Captain not found');
+
+    return this.prisma.order.update({
+      where: { id },
+      data: {
+        captainId,
+        status: 'ASSIGNED',
+        captainPhase: 'ASSIGNED',
+      },
+    });
+  }
+
+  async adminUpdateStatus(id: string, status: OrderStatus) {
+    await this.adminGetOne(id);
+    return this.prisma.order.update({
+      where: { id },
+      data: { status },
+    });
   }
 }
