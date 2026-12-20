@@ -102,14 +102,27 @@ export class MerchantOrdersController {
 export class CaptainOrdersController {
   constructor(private readonly ordersService: OrdersService) {}
 
+  /**
+   * GET /captains/orders/available?page=1&limit=10&lat=30.04&lng=31.23
+   * If lat/lng provided → includes distanceToStore + distanceToCustomer (km)
+   */
   @Get('available')
   async available(
     @Query('page') page?: string,
     @Query('limit') limit?: string,
+    @Query('lat') lat?: string,
+    @Query('lng') lng?: string,
   ) {
     const p = page ? parseInt(page) : 1;
     const l = limit ? parseInt(limit) : 10;
-    return this.ordersService.captainAvailableOrders(p, l);
+    const latitude = lat ? parseFloat(lat) : undefined;
+    const longitude = lng ? parseFloat(lng) : undefined;
+    return this.ordersService.captainAvailableOrders(
+      p,
+      l,
+      latitude,
+      longitude,
+    );
   }
 
   @Post(':id/accept')
@@ -117,6 +130,19 @@ export class CaptainOrdersController {
     return this.ordersService.captainAccept(req.user.uid, id);
   }
 
+  /**
+   * POST /captains/orders/:id/start
+   * PICKED_UP → ON_THE_WAY
+   */
+  @Post(':id/start')
+  async start(@Req() req: any, @Param('id') id: string) {
+    return this.ordersService.captainStartDelivery(req.user.uid, id);
+  }
+
+  /**
+   * POST /captains/orders/:id/deliver
+   * ON_THE_WAY → DELIVERED (requires OTP)
+   */
   @Post(':id/deliver')
   async deliver(
     @Req() req: any,
