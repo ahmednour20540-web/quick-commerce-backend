@@ -104,6 +104,7 @@ enum PaymentStatus {
 enum TransactionType {
   ORDER_PAYMENT
   ORDER_EARNING
+  CASH_COLLECTED
   COMMISSION
   WITHDRAWAL
   REFUND
