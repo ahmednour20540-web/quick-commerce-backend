@@ -22,7 +22,6 @@
     "node_modules",
     "dist",
     "src/modules/products",
-    "src/modules/captains",
     "src/modules/scenarios"
   ]
 }
