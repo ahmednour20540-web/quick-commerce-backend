@@ -166,14 +166,15 @@ model Customer {
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
 
-  orders        Order[]
-  addresses     CustomerAddress[]
-  favorites     Favorite[]
-  storyViews    StoryView[]
-  prescriptions Prescription[]
-  ratings       Rating[]
-  disputes      Dispute[]
-  wallet        CustomerWallet?
+  orders            Order[]
+  addresses         CustomerAddress[]
+  favorites         Favorite[]
+  favoriteCaptains  FavoriteCaptain[]
+  storyViews        StoryView[]
+  prescriptions     Prescription[]
+  ratings           Rating[]
+  disputes          Dispute[]
+  wallet            CustomerWallet?
 }
 
 model Merchant {
@@ -222,6 +223,9 @@ model Captain {
   totalEarnings     Decimal  @default(0) @db.Decimal(10, 2)
   profileImageUrl   String?
   status            String   @default("PENDING")
+  currentLat        Float?
+  currentLng        Float?
+  favoritedBy       FavoriteCaptain[]
   createdAt         DateTime @default(now())
   updatedAt         DateTime @updatedAt
 
@@ -438,7 +442,7 @@ model Rating {
 }
 
 // ==========================================
-// FAVORITES
+// FAVORITES (Stores)
 // ==========================================
 
 model Favorite {
@@ -450,6 +454,21 @@ model Favorite {
   createdAt  DateTime @default(now())
 
   @@unique([customerId, merchantId])
+}
+
+// ==========================================
+// FAVORITE CAPTAINS
+// ==========================================
+
+model FavoriteCaptain {
+  id         String   @id @default(uuid())
+  customerId String
+  customer   Customer @relation(fields: [customerId], references: [id])
+  captainId  String
+  captain    Captain  @relation(fields: [captainId], references: [id])
+  createdAt  DateTime @default(now())
+
+  @@unique([customerId, captainId])
 }
 
 // ==========================================
@@ -488,7 +507,7 @@ model CustomerWallet {
 model Transaction {
   id          String            @id @default(uuid())
   accountId   String
-  accountType String            // CUSTOMER | MERCHANT | CAPTAIN
+  accountType String
   amount      Decimal           @db.Decimal(10, 2)
   type        TransactionType
   status      TransactionStatus @default(PENDING)
@@ -532,7 +551,7 @@ model Zone {
 model PromoCode {
   id            String   @id @default(uuid())
   code          String   @unique
-  discountType  String   // PERCENTAGE | FIXED
+  discountType  String
   discountValue Decimal  @db.Decimal(10, 2)
   maxUses       Int
   usedCount     Int      @default(0)
@@ -596,7 +615,7 @@ model Notification {
 
 model PartnerRequest {
   id           String   @id @default(uuid())
-  type         String   // MERCHANT | CAPTAIN
+  type         String
   name         String
   phone        String
   businessName String?
