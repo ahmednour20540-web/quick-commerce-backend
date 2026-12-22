@@ -476,7 +476,6 @@ export class OrdersService {
       );
     }
 
-    // ✅ Set captain BUSY after accepting order
     await this.prisma.captain.update({
       where: { id: captainId },
       data: { onlineStatus: 'BUSY' },
@@ -558,7 +557,6 @@ export class OrdersService {
           increment: order.amountToCollect,
         };
       }
-      // ✅ Restore ONLINE if was BUSY
       if (currentCaptain?.onlineStatus === 'BUSY') {
         captainUpdate.onlineStatus = 'ONLINE';
       }
@@ -568,7 +566,7 @@ export class OrdersService {
         data: captainUpdate,
       });
 
-      // ✅ Transaction: Captain earning (delivery fee)
+      // ✅ Captain earning (delivery fee)
       await tx.transaction.create({
         data: {
           accountId: captainId,
@@ -581,14 +579,14 @@ export class OrdersService {
         },
       });
 
-      // ✅ Transaction: Captain cash collected (CASH only)
+      // ✅ Captain cash collected (CASH only) — uses CASH_COLLECTED enum
       if (order.paymentMethod === 'CASH') {
         await tx.transaction.create({
           data: {
             accountId: captainId,
             accountType: 'CAPTAIN',
             amount: order.amountToCollect,
-            type: 'ORDER_EARNING',
+            type: 'CASH_COLLECTED',
             status: 'COMPLETED',
             orderId: order.id,
             description: `Captain cash collected from order #${order.id} (CASH)`,
@@ -596,7 +594,7 @@ export class OrdersService {
         });
       }
 
-      // ✅ Transaction: Merchant earning
+      // ✅ Merchant earning
       await tx.transaction.create({
         data: {
           accountId: order.merchantId,
@@ -702,7 +700,6 @@ export class OrdersService {
       throw new BadRequestException('Cannot assign a suspended captain');
     }
 
-    // ✅ Set captain BUSY after admin assigns
     await this.prisma.captain.update({
       where: { id: captainId },
       data: { onlineStatus: 'BUSY' },
