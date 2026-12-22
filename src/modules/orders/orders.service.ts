@@ -47,6 +47,9 @@ export class OrdersService {
       include: { captain: true },
     });
     if (!user?.captain) throw new ForbiddenException('Captain not found');
+    if (user.isSuspended) {
+      throw new ForbiddenException('Your account has been suspended');
+    }
     return user.captain.id;
   }
 
@@ -345,10 +348,6 @@ export class OrdersService {
   // CAPTAIN
   // ============================================
 
-  /**
-   * Get available orders for captain (READY + captainId NULL)
-   * With optional distance calculation using PostGIS.
-   */
   async captainAvailableOrders(
     page: number = 1,
     limit: number = 10,
@@ -379,7 +378,6 @@ export class OrdersService {
       this.prisma.order.count({ where }),
     ]);
 
-    // Compute distances if captain location provided
     if (items.length > 0 && lat !== undefined && lng !== undefined) {
       const orderIds = items.map((i) => i.id);
       const distances = await this.prisma.$queryRaw<any[]>`
@@ -446,15 +444,9 @@ export class OrdersService {
     };
   }
 
-  /**
-   * Captain accepts a READY order.
-   * - Prevents double accept (captain has an active order)
-   * - Uses atomic DB lock to prevent 2 captains accepting same order
-   */
   async captainAccept(uid: string, id: string) {
     const captainId = await this.getCaptainIdByUid(uid);
 
-    // 1. Prevent double accept
     const activeOrderCount = await this.prisma.order.count({
       where: {
         captainId,
@@ -467,7 +459,6 @@ export class OrdersService {
       );
     }
 
-    // 2. Atomic DB lock
     const affected = await this.prisma.$executeRaw`
       UPDATE "Order"
       SET "captainId" = ${captainId},
@@ -488,9 +479,6 @@ export class OrdersService {
     return this.prisma.order.findUnique({ where: { id } });
   }
 
-  /**
-   * Captain starts delivery (PICKED_UP → ON_THE_WAY)
-   */
   async captainStartDelivery(uid: string, id: string) {
     const captainId = await this.getCaptainIdByUid(uid);
     const order = await this.prisma.order.findFirst({
@@ -513,9 +501,6 @@ export class OrdersService {
     });
   }
 
-  /**
-   * Captain delivers order (ON_THE_WAY → DELIVERED) - requires OTP
-   */
   async captainDeliver(uid: string, id: string, otp: string) {
     const captainId = await this.getCaptainIdByUid(uid);
     const order = await this.prisma.order.findFirst({
@@ -652,10 +637,15 @@ export class OrdersService {
       throw new ConflictException('Order already has a captain');
     }
 
+    // ✅ FIX: check suspended before assigning
     const captain = await this.prisma.captain.findUnique({
       where: { id: captainId },
+      include: { user: true },
     });
     if (!captain) throw new NotFoundException('Captain not found');
+    if (captain.user.isSuspended || captain.status === 'SUSPENDED') {
+      throw new BadRequestException('Cannot assign a suspended captain');
+    }
 
     return this.prisma.order.update({
       where: { id },
