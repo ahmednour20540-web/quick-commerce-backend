@@ -476,6 +476,12 @@ export class OrdersService {
       );
     }
 
+    // ✅ Set captain BUSY after accepting order
+    await this.prisma.captain.update({
+      where: { id: captainId },
+      data: { onlineStatus: 'BUSY' },
+    });
+
     return this.prisma.order.findUnique({ where: { id } });
   }
 
@@ -540,6 +546,10 @@ export class OrdersService {
         });
       }
 
+      const currentCaptain = await tx.captain.findUnique({
+        where: { id: captainId },
+      });
+
       const captainUpdate: any = {
         totalEarnings: { increment: order.deliveryFee },
       };
@@ -548,9 +558,55 @@ export class OrdersService {
           increment: order.amountToCollect,
         };
       }
+      // ✅ Restore ONLINE if was BUSY
+      if (currentCaptain?.onlineStatus === 'BUSY') {
+        captainUpdate.onlineStatus = 'ONLINE';
+      }
+
       await tx.captain.update({
         where: { id: captainId },
         data: captainUpdate,
+      });
+
+      // ✅ Transaction: Captain earning (delivery fee)
+      await tx.transaction.create({
+        data: {
+          accountId: captainId,
+          accountType: 'CAPTAIN',
+          amount: order.deliveryFee,
+          type: 'ORDER_EARNING',
+          status: 'COMPLETED',
+          orderId: order.id,
+          description: `Captain earning from order #${order.id}`,
+        },
+      });
+
+      // ✅ Transaction: Captain cash collected (CASH only)
+      if (order.paymentMethod === 'CASH') {
+        await tx.transaction.create({
+          data: {
+            accountId: captainId,
+            accountType: 'CAPTAIN',
+            amount: order.amountToCollect,
+            type: 'ORDER_EARNING',
+            status: 'COMPLETED',
+            orderId: order.id,
+            description: `Captain cash collected from order #${order.id} (CASH)`,
+          },
+        });
+      }
+
+      // ✅ Transaction: Merchant earning
+      await tx.transaction.create({
+        data: {
+          accountId: order.merchantId,
+          accountType: 'MERCHANT',
+          amount: order.totalPrice,
+          type: 'ORDER_EARNING',
+          status: 'COMPLETED',
+          orderId: order.id,
+          description: `Merchant earning from order #${order.id}`,
+        },
       });
 
       return updated;
@@ -637,7 +693,6 @@ export class OrdersService {
       throw new ConflictException('Order already has a captain');
     }
 
-    // ✅ FIX: check suspended before assigning
     const captain = await this.prisma.captain.findUnique({
       where: { id: captainId },
       include: { user: true },
@@ -646,6 +701,12 @@ export class OrdersService {
     if (captain.user.isSuspended || captain.status === 'SUSPENDED') {
       throw new BadRequestException('Cannot assign a suspended captain');
     }
+
+    // ✅ Set captain BUSY after admin assigns
+    await this.prisma.captain.update({
+      where: { id: captainId },
+      data: { onlineStatus: 'BUSY' },
+    });
 
     return this.prisma.order.update({
       where: { id },
