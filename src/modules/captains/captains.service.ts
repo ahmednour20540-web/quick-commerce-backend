@@ -1,58 +1,401 @@
-import { Injectable, NotFoundException, ConflictException } from '@nestjs/common';
+import {
+  Injectable,
+  NotFoundException,
+  ForbiddenException,
+  BadRequestException,
+  ConflictException,
+  Logger,
+} from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
-import { CaptainStatus, Prisma } from '@prisma/client';
+import { FirebaseService } from '../../firebase/firebase.service';
+import { Prisma, UserRole } from '@prisma/client';
 
 @Injectable()
 export class CaptainsService {
-  constructor(private readonly prisma: PrismaService) {}
+  private readonly logger = new Logger(CaptainsService.name);
 
-  // جلب بيانات الكابتن
-  async findOne(id: string) {
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly firebaseService: FirebaseService,
+  ) {}
+
+  // ============================================
+  // HELPERS
+  // ============================================
+
+  private toE164(phone: string): string {
+    const digits = phone.replace(/\D/g, '');
+    if (digits.startsWith('20')) return `+${digits}`;
+    if (digits.startsWith('0')) return `+2${digits}`;
+    return `+${digits}`;
+  }
+
+  private async getCaptainByUid(uid: string) {
+    const user = await this.prisma.user.findUnique({
+      where: { firebaseUid: uid },
+      include: { captain: true },
+    });
+    if (!user?.captain) throw new ForbiddenException('Captain not found');
+    return { user, captain: user.captain };
+  }
+
+  private async checkNotSuspended(uid: string) {
+    const user = await this.prisma.user.findUnique({
+      where: { firebaseUid: uid },
+    });
+    if (!user) throw new ForbiddenException('User not found');
+    if (user.isSuspended) {
+      throw new ForbiddenException('Your account has been suspended');
+    }
+    return user;
+  }
+
+  private async getCustomerByUid(uid: string) {
+    const user = await this.prisma.user.findUnique({
+      where: { firebaseUid: uid },
+      include: { customer: true },
+    });
+    if (!user?.customer) throw new ForbiddenException('Customer not found');
+    return user.customer;
+  }
+
+  // ============================================
+  // CAPTAIN - STATUS
+  // ============================================
+
+  async captainUpdateStatus(uid: string, status: string) {
+    const allowed = ['ONLINE', 'OFFLINE', 'BUSY'];
+    if (!allowed.includes(status)) {
+      throw new BadRequestException(
+        `Status must be one of: ${allowed.join(', ')}`,
+      );
+    }
+
+    await this.checkNotSuspended(uid);
+    const { captain } = await this.getCaptainByUid(uid);
+
+    return this.prisma.captain.update({
+      where: { id: captain.id },
+      data: { onlineStatus: status },
+    });
+  }
+
+  // ============================================
+  // CAPTAIN - LOCATION
+  // ============================================
+
+  async captainUpdateLocation(uid: string, lat: number, lng: number) {
+    if (lat === undefined || lng === undefined || isNaN(lat) || isNaN(lng)) {
+      throw new BadRequestException('lat and lng are required');
+    }
+    if (lat < -90 || lat > 90 || lng < -180 || lng > 180) {
+      throw new BadRequestException('Invalid coordinates');
+    }
+
+    await this.checkNotSuspended(uid);
+    const { captain } = await this.getCaptainByUid(uid);
+
+    if (captain.onlineStatus !== 'ONLINE') {
+      throw new ForbiddenException(
+        'Captain must be ONLINE to update location',
+      );
+    }
+
+    await this.prisma.captain.update({
+      where: { id: captain.id },
+      data: { currentLat: lat, currentLng: lng },
+    });
+
+    return { message: 'Location updated', lat, lng };
+  }
+
+  // ============================================
+  // CAPTAIN - WALLET (Read-Only)
+  // ============================================
+
+  async captainGetWallet(uid: string) {
+    const { captain } = await this.getCaptainByUid(uid);
+    return {
+      cashInHand: captain.currentCashInHand,
+      totalEarnings: captain.totalEarnings,
+      onlineStatus: captain.onlineStatus,
+      rating: captain.rating,
+    };
+  }
+
+  async captainEarningsHistory(uid: string) {
+    const { captain } = await this.getCaptainByUid(uid);
+    const now = new Date();
+
+    const startOfToday = new Date(
+      now.getFullYear(),
+      now.getMonth(),
+      now.getDate(),
+    );
+    const startOfYesterday = new Date(startOfToday);
+    startOfYesterday.setDate(startOfYesterday.getDate() - 1);
+    const startOfWeek = new Date(startOfToday);
+    startOfWeek.setDate(startOfWeek.getDate() - 7);
+    const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
+
+    const orders = await this.prisma.order.findMany({
+      where: {
+        captainId: captain.id,
+        status: 'DELIVERED',
+        deliveredAt: { not: null },
+      },
+      select: { deliveryFee: true, deliveredAt: true },
+    });
+
+    const sum = (from: Date, to?: Date) =>
+      orders
+        .filter((o) => {
+          if (!o.deliveredAt) return false;
+          if (o.deliveredAt < from) return false;
+          if (to && o.deliveredAt >= to) return false;
+          return true;
+        })
+        .reduce((acc, o) => acc + Number(o.deliveryFee), 0);
+
+    return {
+      today: sum(startOfToday),
+      yesterday: sum(startOfYesterday, startOfToday),
+      week: sum(startOfWeek),
+      month: sum(startOfMonth),
+      allTime: sum(new Date(0)),
+    };
+  }
+
+  async captainOrderHistory(
+    uid: string,
+    page: number = 1,
+    limit: number = 20,
+  ) {
+    const { captain } = await this.getCaptainByUid(uid);
+    const skip = (page - 1) * limit;
+
+    const [items, total] = await Promise.all([
+      this.prisma.order.findMany({
+        where: { captainId: captain.id, status: 'DELIVERED' },
+        include: {
+          merchant: { select: { id: true, storeName: true, logoUrl: true } },
+          items: { include: { product: true } },
+        },
+        orderBy: { deliveredAt: 'desc' },
+        skip,
+        take: limit,
+      }),
+      this.prisma.order.count({
+        where: { captainId: captain.id, status: 'DELIVERED' },
+      }),
+    ]);
+
+    return { items, total, page, limit };
+  }
+
+  // ============================================
+  // CUSTOMER - FAVORITE CAPTAINS
+  // ============================================
+
+  async customerAddFavorite(uid: string, captainId: string) {
+    const customer = await this.getCustomerByUid(uid);
+    const captain = await this.prisma.captain.findUnique({
+      where: { id: captainId },
+    });
+    if (!captain) throw new NotFoundException('Captain not found');
+
+    try {
+      return await this.prisma.favoriteCaptain.create({
+        data: { customerId: customer.id, captainId },
+      });
+    } catch (e: any) {
+      if (e.code === 'P2002') {
+        throw new ConflictException('Captain already in favorites');
+      }
+      throw e;
+    }
+  }
+
+  async customerRemoveFavorite(uid: string, captainId: string) {
+    const customer = await this.getCustomerByUid(uid);
+    const existing = await this.prisma.favoriteCaptain.findUnique({
+      where: {
+        customerId_captainId: { customerId: customer.id, captainId },
+      },
+    });
+    if (!existing) throw new NotFoundException('Favorite not found');
+    return this.prisma.favoriteCaptain.delete({ where: { id: existing.id } });
+  }
+
+  async customerListFavorites(uid: string) {
+    const customer = await this.getCustomerByUid(uid);
+    const favorites = await this.prisma.favoriteCaptain.findMany({
+      where: { customerId: customer.id },
+      include: {
+        captain: {
+          select: {
+            id: true,
+            vehicleType: true,
+            rating: true,
+            profileImageUrl: true,
+            user: { select: { name: true } },
+          },
+        },
+      },
+      orderBy: { createdAt: 'desc' },
+    });
+
+    return favorites.map((f) => ({
+      id: f.id,
+      captainId: f.captainId,
+      name: f.captain.user.name,
+      vehicleType: f.captain.vehicleType,
+      rating: f.captain.rating,
+      profileImageUrl: f.captain.profileImageUrl,
+      addedAt: f.createdAt,
+    }));
+  }
+
+  // ============================================
+  // PUBLIC - PROFILE (Limited Data)
+  // ============================================
+
+  async publicGetCaptain(id: string) {
     const captain = await this.prisma.captain.findUnique({
       where: { id },
+      select: {
+        id: true,
+        vehicleType: true,
+        rating: true,
+        profileImageUrl: true,
+        user: { select: { name: true } },
+      },
+    });
+    if (!captain) throw new NotFoundException('Captain not found');
+    return {
+      id: captain.id,
+      name: captain.user.name,
+      vehicleType: captain.vehicleType,
+      rating: captain.rating,
+      profileImageUrl: captain.profileImageUrl,
+    };
+  }
+
+  // ============================================
+  // ADMIN
+  // ============================================
+
+  async adminList(filters?: { status?: string; search?: string }) {
+    const where: Prisma.CaptainWhereInput = {};
+    if (filters?.status) where.status = filters.status;
+    if (filters?.search) {
+      where.OR = [
+        { user: { name: { contains: filters.search, mode: 'insensitive' } } },
+        { user: { phone: { contains: filters.search, mode: 'insensitive' } } },
+      ];
+    }
+
+    return this.prisma.captain.findMany({
+      where,
       include: { user: true },
+      orderBy: { createdAt: 'desc' },
+    });
+  }
+
+  async adminGetOne(id: string) {
+    const captain = await this.prisma.captain.findUnique({
+      where: { id },
+      include: {
+        user: true,
+        _count: { select: { orders: true, settlements: true } },
+      },
     });
     if (!captain) throw new NotFoundException('Captain not found');
     return captain;
   }
 
-  // تحديث حالة الكابتن (متاح / مشغول / أوفلاين)
-  async updateStatus(id: string, status: CaptainStatus) {
-    await this.findOne(id);
-    return this.prisma.captain.update({
-      where: { id },
-      data: { currentStatus: status },
+  async adminCreateCaptain(data: {
+    email: string;
+    password: string;
+    phone: string;
+    name: string;
+    vehicleType?: string;
+    profileImageUrl?: string;
+  }) {
+    const existingUser = await this.prisma.user.findUnique({
+      where: { phone: data.phone },
     });
-  }
+    if (existingUser) throw new ConflictException('Phone already registered');
 
-  // إضافة كابتن للمفضلة
-  async addFavorite(customerId: string, captainId: string) {
+    let firebaseUser: any;
     try {
-      return await this.prisma.favoriteCaptain.create({
-        data: { customerId, captainId },
+      firebaseUser = await this.firebaseService.auth().createUser({
+        email: data.email,
+        password: data.password,
+        phoneNumber: this.toE164(data.phone),
+        displayName: data.name,
       });
-    } catch (error) {
-      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
-        throw new ConflictException('Captain already in favorites');
+    } catch (e: any) {
+      this.logger.error(`Firebase createUser failed: ${e.message}`);
+      throw new BadRequestException(`Firebase: ${e.message}`);
+    }
+
+    try {
+      return await this.prisma.$transaction(async (tx) => {
+        const user = await tx.user.create({
+          data: {
+            firebaseUid: firebaseUser.uid,
+            name: data.name,
+            phone: data.phone,
+            role: UserRole.CAPTAIN,
+          },
+        });
+
+        return tx.captain.create({
+          data: {
+            userId: user.id,
+            vehicleType: data.vehicleType,
+            profileImageUrl: data.profileImageUrl,
+            status: 'ACTIVE',
+            onlineStatus: 'OFFLINE',
+          },
+          include: { user: true },
+        });
+      });
+    } catch (error: any) {
+      try {
+        await this.firebaseService.auth().deleteUser(firebaseUser.uid);
+      } catch (e: any) {
+        this.logger.warn(`Firebase rollback failed: ${e.message}`);
       }
       throw error;
     }
   }
 
-  // جلب الكباتن المفضلين للعميل
-  async getFavorites(customerId: string) {
-    return this.prisma.favoriteCaptain.findMany({
-      where: { customerId },
-      include: { captain: { include: { user: true } } },
-    });
-  }
+  async adminUpdateStatus(id: string, status: string) {
+    const allowed = ['ACTIVE', 'SUSPENDED', 'PENDING'];
+    if (!allowed.includes(status)) {
+      throw new BadRequestException(
+        `Status must be one of: ${allowed.join(', ')}`,
+      );
+    }
 
-  // إزالة كابتن من المفضلة
-  async removeFavorite(customerId: string, captainId: string) {
-    return this.prisma.favoriteCaptain.delete({
-      where: {
-        customerId_captainId: { customerId, captainId },
-      },
+    const captain = await this.prisma.captain.findUnique({
+      where: { id },
+      include: { user: true },
     });
+    if (!captain) throw new NotFoundException('Captain not found');
+
+    const isSuspended = status === 'SUSPENDED';
+
+    await this.prisma.$transaction(async (tx) => {
+      await tx.captain.update({ where: { id }, data: { status } });
+      await tx.user.update({
+        where: { id: captain.userId },
+        data: { isSuspended },
+      });
+    });
+
+    return this.adminGetOne(id);
   }
 }
