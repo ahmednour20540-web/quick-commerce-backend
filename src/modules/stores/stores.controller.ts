@@ -16,13 +16,12 @@ import { FirebaseAuthGuard } from '../../common/guards/firebase-auth.guard';
 import { RolesGuard } from '../../common/guards/roles.guard';
 import { Roles } from '../../common/decorators/roles.decorator';
 
+// ============================================
+// PUBLIC
+// ============================================
 @Controller('stores')
 export class StoresController {
   constructor(private readonly storesService: StoresService) {}
-
-  // ==========================================
-  // PUBLIC
-  // ==========================================
 
   /**
    * GET /stores/nearby?lat=30.04&lng=31.23&radius=15000
@@ -48,10 +47,9 @@ export class StoresController {
   }
 }
 
-// ==========================================
-// ADMIN CONTROLLER (منفصل بمسار admin/stores)
-// ==========================================
-
+// ============================================
+// ADMIN
+// ============================================
 @Controller('admin/stores')
 @UseGuards(FirebaseAuthGuard, RolesGuard)
 @Roles(UserRole.ADMIN)
@@ -116,6 +114,19 @@ export class AdminStoresController {
     @Body('isOpen') isOpen: boolean,
   ) {
     return this.storesService.updateOpenStatus(id, isOpen);
+  }
+
+  /**
+   * PATCH /admin/stores/:id/password
+   * Body: { newPassword: "NewPass@123456" }
+   * Requires: 6+ chars, letter + digit
+   */
+  @Patch(':id/password')
+  async updatePassword(
+    @Param('id') id: string,
+    @Body('newPassword') newPassword: string,
+  ) {
+    return this.storesService.updateMerchantPassword(id, newPassword);
   }
 
   /**
