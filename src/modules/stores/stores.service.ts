@@ -322,6 +322,7 @@ export class StoresService {
             firebaseUid: firebaseUser.uid,
             name: data.name,
             phone: data.phone,
+            email: data.email,
             role: UserRole.MERCHANT,
           },
         });
