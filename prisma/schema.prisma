@@ -136,6 +136,7 @@ model User {
   firebaseUid String    @unique
   name        String
   phone       String    @unique
+  email       String?   @unique
   role        UserRole
   isSuspended Boolean   @default(false)
   createdAt   DateTime  @default(now())
