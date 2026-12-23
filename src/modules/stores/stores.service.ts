@@ -47,14 +47,6 @@ export class StoresService {
     return map[code] || `فشل إنشاء حساب التاجر: ${e?.message || 'خطأ غير معروف'}`;
   }
 
-  /**
-   * ✅ Normalize input to accept BOTH old and new formats:
-   * - lat/lng top-level OR location: {lat, lng}
-   * - name OR storeName (as fallback)
-   * - password as string OR number
-   * - phone as string OR number
-   * - workingHours any JSON shape
-   */
   private normalizeInput(data: any) {
     const lat = data.lat ?? data.location?.lat;
     const lng = data.lng ?? data.location?.lng;
@@ -123,7 +115,6 @@ export class StoresService {
       errors.push('lng مطلوب (رقم بين -180 و 180) — top-level أو location.lng');
     }
 
-    // ✅ UUID validation (prevents Prisma 500)
     if (data.masterCategoryId && !UUID_REGEX.test(String(data.masterCategoryId))) {
       errors.push('masterCategoryId يجب أن يكون UUID صالح');
     }
@@ -234,6 +225,8 @@ export class StoresService {
 
     return merchants.map((m) => ({
       ...m,
+      phone: m.user?.phone,
+      email: m.user?.email,
       location: locationsMap[m.id] || null,
     }));
   }
@@ -254,17 +247,19 @@ export class StoresService {
     if (!merchant) throw new NotFoundException('Merchant not found');
 
     const locationsMap = await this.getLocationsMap([id]);
-    return { ...merchant, location: locationsMap[id] || null };
+    return {
+      ...merchant,
+      phone: merchant.user?.phone,
+      email: merchant.user?.email,
+      location: locationsMap[id] || null,
+    };
   }
 
   async createMerchant(rawData: any) {
-    // 0. Normalize input (accept both formats - backward compatible)
     const data = this.normalizeInput(rawData);
 
-    // 1. Validation
     this.validateCreateMerchant(data);
 
-    // 2. Check phone in DB
     let existingUser: any = null;
     try {
       existingUser = await this.prisma.user.findUnique({
@@ -276,7 +271,6 @@ export class StoresService {
     }
     if (existingUser) throw new ConflictException('Phone already registered');
 
-    // 3. Validate category (wrapped to prevent 500 from Prisma)
     if (data.masterCategoryId) {
       try {
         const mc = await this.prisma.masterCategory.findUnique({
@@ -304,7 +298,6 @@ export class StoresService {
       }
     }
 
-    // 4. Create Firebase user
     let firebaseUser: any;
     try {
       firebaseUser = await this.firebaseService.auth().createUser({
@@ -322,7 +315,6 @@ export class StoresService {
       throw new BadRequestException(this.translateFirebaseError(e));
     }
 
-    // 5. Create DB records
     try {
       const merchant = await this.prisma.$transaction(async (tx) => {
         const user = await tx.user.create({
@@ -362,7 +354,6 @@ export class StoresService {
         });
       });
 
-      // Update PostGIS location
       try {
         await this.prisma.$executeRaw`
           UPDATE "Merchant"
@@ -378,7 +369,6 @@ export class StoresService {
 
       return this.findOneAdmin(merchant.id);
     } catch (error: any) {
-      // Rollback Firebase
       try {
         await this.firebaseService.auth().deleteUser(firebaseUser.uid);
       } catch (e: any) {
