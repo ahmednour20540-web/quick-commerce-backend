@@ -10,6 +10,11 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { FirebaseService } from '../../firebase/firebase.service';
 import { Prisma, UserRole } from '@prisma/client';
 
+const UUID_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const PASSWORD_REGEX = /^(?=.*[A-Za-z])(?=.*\d).{6,}$/;
+
 @Injectable()
 export class CaptainsService {
   private readonly logger = new Logger(CaptainsService.name);
@@ -25,9 +30,25 @@ export class CaptainsService {
 
   private toE164(phone: string): string {
     const digits = phone.replace(/\D/g, '');
-    if (digits.startsWith('20')) return `+${digits}`;
-    if (digits.startsWith('0')) return `+2${digits}`;
-    return `+${digits}`;
+    if (digits.startsWith('20') && digits.length >= 12) return `+${digits}`;
+    if (digits.startsWith('0')) return `+20${digits.slice(1)}`;
+    if (digits.startsWith('1') && digits.length === 10) return `+20${digits}`;
+    return `+20${digits}`;
+  }
+
+  private translateFirebaseError(e: any): string {
+    const code = e?.code || e?.errorInfo?.code || '';
+    const map: Record<string, string> = {
+      'auth/email-already-exists': 'هذا الإيميل مسجل بالفعل في Firebase',
+      'auth/invalid-email': 'الإيميل غير صالح',
+      'auth/weak-password': 'كلمة السر قصيرة (6 أحرف على الأقل)',
+      'auth/invalid-password': 'كلمة السر غير صالحة (6 أحرف على الأقل)',
+      'auth/phone-number-already-exists': 'رقم الهاتف مسجل بالفعل في Firebase',
+      'auth/invalid-phone-number': 'رقم الهاتف غير صالح',
+      'auth/insufficient-permission': 'مشكلة في صلاحيات Firebase',
+      'auth/user-not-found': 'المستخدم غير موجود في Firebase',
+    };
+    return map[code] || `فشل إنشاء حساب الكابتن: ${e?.message || 'خطأ غير معروف'}`;
   }
 
   private async getCaptainByUid(uid: string) {
@@ -199,6 +220,9 @@ export class CaptainsService {
 
   async customerAddFavorite(uid: string, captainId: string) {
     const customer = await this.getCustomerByUid(uid);
+    if (!UUID_REGEX.test(captainId)) {
+      throw new BadRequestException('Invalid captainId (must be UUID)');
+    }
     const captain = await this.prisma.captain.findUnique({
       where: { id: captainId },
     });
@@ -218,6 +242,9 @@ export class CaptainsService {
 
   async customerRemoveFavorite(uid: string, captainId: string) {
     const customer = await this.getCustomerByUid(uid);
+    if (!UUID_REGEX.test(captainId)) {
+      throw new BadRequestException('Invalid captainId (must be UUID)');
+    }
     const existing = await this.prisma.favoriteCaptain.findUnique({
       where: {
         customerId_captainId: { customerId: customer.id, captainId },
@@ -261,6 +288,9 @@ export class CaptainsService {
   // ============================================
 
   async publicGetCaptain(id: string) {
+    if (!UUID_REGEX.test(id)) {
+      throw new BadRequestException('Invalid captain ID (must be UUID)');
+    }
     const captain = await this.prisma.captain.findUnique({
       where: { id },
       select: {
@@ -303,6 +333,9 @@ export class CaptainsService {
   }
 
   async adminGetOne(id: string) {
+    if (!UUID_REGEX.test(id)) {
+      throw new BadRequestException('Invalid captain ID (must be UUID)');
+    }
     const captain = await this.prisma.captain.findUnique({
       where: { id },
       include: {
@@ -336,8 +369,9 @@ export class CaptainsService {
         displayName: data.name,
       });
     } catch (e: any) {
-      this.logger.error(`Firebase createUser failed: ${e.message}`);
-      throw new BadRequestException(`Firebase: ${e.message}`);
+      const code = e?.code || e?.errorInfo?.code || 'unknown';
+      this.logger.error(`Firebase createUser failed: ${code} - ${e.message}`);
+      throw new BadRequestException(this.translateFirebaseError(e));
     }
 
     try {
@@ -347,6 +381,7 @@ export class CaptainsService {
             firebaseUid: firebaseUser.uid,
             name: data.name,
             phone: data.phone,
+            email: data.email,
             role: UserRole.CAPTAIN,
           },
         });
@@ -368,7 +403,10 @@ export class CaptainsService {
       } catch (e: any) {
         this.logger.warn(`Firebase rollback failed: ${e.message}`);
       }
-      throw error;
+      if (error.code === 'P2002') {
+        throw new ConflictException('Phone already registered');
+      }
+      throw new BadRequestException(`فشل إنشاء الكابتن: ${error.message}`);
     }
   }
 
@@ -397,5 +435,59 @@ export class CaptainsService {
     });
 
     return this.adminGetOne(id);
+  }
+
+  // ============================================
+  // PASSWORD RESET (Admin)
+  // ============================================
+
+  async updateCaptainPassword(id: string, newPassword: string) {
+    if (!newPassword || typeof newPassword !== 'string') {
+      throw new BadRequestException('newPassword is required');
+    }
+    if (!PASSWORD_REGEX.test(newPassword)) {
+      throw new BadRequestException(
+        'كلمة السر يجب أن تكون 6 أحرف على الأقل وتحتوي على حرف ورقم',
+      );
+    }
+
+    if (!UUID_REGEX.test(id)) {
+      throw new BadRequestException('Invalid captain ID (must be UUID)');
+    }
+    const captain = await this.prisma.captain.findUnique({
+      where: { id },
+      include: { user: true },
+    });
+    if (!captain) throw new NotFoundException('Captain not found');
+    if (!captain.user?.firebaseUid) {
+      throw new BadRequestException('User has no Firebase UID');
+    }
+
+    try {
+      await this.firebaseService.auth().updateUser(captain.user.firebaseUid, {
+        password: newPassword,
+      });
+    } catch (e: any) {
+      const code = e?.code || e?.errorInfo?.code || 'unknown';
+      this.logger.error(
+        `Firebase updateUser password failed for captain ${id}: ${code} - ${e.message}`,
+        e.stack,
+      );
+      throw new BadRequestException(this.translateFirebaseError(e));
+    }
+
+    try {
+      await this.firebaseService
+        .auth()
+        .revokeRefreshTokens(captain.user.firebaseUid);
+    } catch (e: any) {
+      this.logger.warn(
+        `Revoke refresh tokens failed for captain ${id}: ${e.message}`,
+      );
+    }
+
+    return {
+      message: 'تم تحديث كلمة المرور بنجاح',
+    };
   }
 }
