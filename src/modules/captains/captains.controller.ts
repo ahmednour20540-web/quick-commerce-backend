@@ -150,4 +150,17 @@ export class AdminCaptainsController {
   ) {
     return this.captainsService.adminUpdateStatus(id, status);
   }
+
+  /**
+   * PATCH /admin/captains/:id/password
+   * Body: { newPassword: "NewPass@123456" }
+   * Requires: 6+ chars, letter + digit
+   */
+  @Patch(':id/password')
+  async updatePassword(
+    @Param('id') id: string,
+    @Body('newPassword') newPassword: string,
+  ) {
+    return this.captainsService.updateCaptainPassword(id, newPassword);
+  }
 }
