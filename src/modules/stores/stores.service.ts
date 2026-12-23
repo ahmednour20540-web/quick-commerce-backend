@@ -1,3 +1,4 @@
+
 import {
   Injectable,
   NotFoundException,
@@ -11,6 +12,8 @@ import { Prisma, StoreType, UserRole } from '@prisma/client';
 
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const PASSWORD_REGEX = /^(?=.*[A-Za-z])(?=.*\d).{6,}$/;
 
 @Injectable()
 export class StoresService {
@@ -43,6 +46,7 @@ export class StoresService {
       'auth/phone-number-already-exists': 'رقم الهاتف مسجل بالفعل في Firebase',
       'auth/invalid-phone-number': 'رقم الهاتف غير صالح',
       'auth/insufficient-permission': 'مشكلة في صلاحيات Firebase',
+      'auth/user-not-found': 'المستخدم غير موجود في Firebase',
     };
     return map[code] || `فشل إنشاء حساب التاجر: ${e?.message || 'خطأ غير معروف'}`;
   }
@@ -489,5 +493,64 @@ export class StoresService {
       where: { id },
       data: { status: 'SUSPENDED' },
     });
+  }
+
+  // ============================================
+  // PASSWORD RESET (Admin)
+  // ============================================
+
+  async updateMerchantPassword(id: string, newPassword: string) {
+    // 1. Validate
+    if (!newPassword || typeof newPassword !== 'string') {
+      throw new BadRequestException('newPassword is required');
+    }
+    if (!PASSWORD_REGEX.test(newPassword)) {
+      throw new BadRequestException(
+        'كلمة السر يجب أن تكون 6 أحرف على الأقل وتحتوي على حرف ورقم',
+      );
+    }
+
+    // 2. Get merchant + user
+    if (!UUID_REGEX.test(id)) {
+      throw new BadRequestException('Invalid store ID (must be UUID)');
+    }
+    const merchant = await this.prisma.merchant.findUnique({
+      where: { id },
+      include: { user: true },
+    });
+    if (!merchant) throw new NotFoundException('Merchant not found');
+    if (!merchant.user?.firebaseUid) {
+      throw new BadRequestException('User has no Firebase UID');
+    }
+
+    // 3. Update Firebase password
+    try {
+      await this.firebaseService.auth().updateUser(merchant.user.firebaseUid, {
+        password: newPassword,
+      });
+    } catch (e: any) {
+      const code = e?.code || e?.errorInfo?.code || 'unknown';
+      this.logger.error(
+        `Firebase updateUser password failed for merchant ${id}: ${code} - ${e.message}`,
+        e.stack,
+      );
+      throw new BadRequestException(this.translateFirebaseError(e));
+    }
+
+    // 4. Revoke refresh tokens (invalidate old sessions)
+    try {
+      await this.firebaseService
+        .auth()
+        .revokeRefreshTokens(merchant.user.firebaseUid);
+    } catch (e: any) {
+      this.logger.warn(
+        `Revoke refresh tokens failed for merchant ${id}: ${e.message}`,
+      );
+      // Don't fail the whole request - password is already updated
+    }
+
+    return {
+      message: 'تم تحديث كلمة المرور بنجاح',
+    };
   }
 }
