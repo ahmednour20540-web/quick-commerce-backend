@@ -18,15 +18,69 @@ export class StoresService {
     private readonly firebaseService: FirebaseService,
   ) {}
 
-  // ==========================================
+  // ============================================
   // Helpers
-  // ==========================================
+  // ============================================
 
   private toE164(phone: string): string {
     const digits = phone.replace(/\D/g, '');
-    if (digits.startsWith('20')) return `+${digits}`;
-    if (digits.startsWith('0')) return `+2${digits}`;
-    return `+${digits}`;
+    if (digits.startsWith('20') && digits.length >= 12) return `+${digits}`;
+    if (digits.startsWith('0')) return `+20${digits.slice(1)}`;
+    if (digits.startsWith('1') && digits.length === 10) return `+20${digits}`;
+    return `+20${digits}`;
+  }
+
+  private translateFirebaseError(e: any): string {
+    const code = e?.code || e?.errorInfo?.code || '';
+    const map: Record<string, string> = {
+      'auth/email-already-exists': 'هذا الإيميل مسجل بالفعل في Firebase',
+      'auth/invalid-email': 'الإيميل غير صالح',
+      'auth/weak-password': 'كلمة السر قصيرة (6 أحرف على الأقل)',
+      'auth/invalid-password': 'كلمة السر غير صالحة (6 أحرف على الأقل)',
+      'auth/phone-number-already-exists': 'رقم الهاتف مسجل بالفعل في Firebase',
+      'auth/invalid-phone-number': 'رقم الهاتف غير صالح (يجب أن يبدأ بـ 0 أو 20)',
+      'auth/insufficient-permission': 'مشكلة في صلاحيات Firebase',
+    };
+    return map[code] || `فشل إنشاء حساب التاجر: ${e?.message || 'خطأ غير معروف'}`;
+  }
+
+  private validateCreateMerchant(data: any) {
+    const errors: string[] = [];
+
+    if (!data.email || typeof data.email !== 'string' || !data.email.includes('@')) {
+      errors.push('email مطلوب وصالح');
+    }
+    if (!data.password || typeof data.password !== 'string' || data.password.length < 6) {
+      errors.push('password مطلوب (6 أحرف على الأقل)');
+    }
+    if (!data.phone || typeof data.phone !== 'string') {
+      errors.push('phone مطلوب');
+    }
+    if (!data.name || typeof data.name !== 'string') {
+      errors.push('name مطلوب');
+    }
+    if (!data.storeName || typeof data.storeName !== 'string') {
+      errors.push('storeName مطلوب');
+    }
+    if (
+      !data.storeType ||
+      !['grocery', 'pharmacy', 'restaurant'].includes(data.storeType)
+    ) {
+      errors.push('storeType يجب أن يكون: grocery | pharmacy | restaurant');
+    }
+    if (!data.address || typeof data.address !== 'string') {
+      errors.push('address مطلوب');
+    }
+    if (typeof data.lat !== 'number' || data.lat < -90 || data.lat > 90) {
+      errors.push('lat مطلوب (رقم بين -90 و 90)');
+    }
+    if (typeof data.lng !== 'number' || data.lng < -180 || data.lng > 180) {
+      errors.push('lng مطلوب (رقم بين -180 و 180)');
+    }
+
+    if (errors.length > 0) {
+      throw new BadRequestException(errors.join(', '));
+    }
   }
 
   private async getLocationsMap(
@@ -46,13 +100,10 @@ export class StoresService {
     return map;
   }
 
-  // ==========================================
+  // ============================================
   // PUBLIC
-  // ==========================================
+  // ============================================
 
-  /**
-   * GET /stores/nearby?lat=&lng=&radius=
-   */
   async findNearby(lat: number, lng: number, radiusInMeters: number = 15000) {
     return this.prisma.$queryRaw`
       SELECT
@@ -90,9 +141,6 @@ export class StoresService {
     `;
   }
 
-  /**
-   * GET /stores/:id
-   */
   async findOnePublic(id: string) {
     const merchant = await this.prisma.merchant.findUnique({
       where: { id },
@@ -113,13 +161,10 @@ export class StoresService {
     return { ...merchant, location: locationsMap[id] || null };
   }
 
-  // ==========================================
+  // ============================================
   // ADMIN
-  // ==========================================
+  // ============================================
 
-  /**
-   * GET /admin/stores
-   */
   async listAll(filters?: { status?: string; storeType?: StoreType }) {
     const where: Prisma.MerchantWhereInput = {};
     if (filters?.status) where.status = filters.status;
@@ -144,9 +189,6 @@ export class StoresService {
     }));
   }
 
-  /**
-   * GET /admin/stores/:id
-   */
   async findOneAdmin(id: string) {
     const merchant = await this.prisma.merchant.findUnique({
       where: { id },
@@ -154,9 +196,7 @@ export class StoresService {
         user: true,
         masterCategory: true,
         subCategories: true,
-        _count: {
-          select: { storeProducts: true, orders: true },
-        },
+        _count: { select: { storeProducts: true, orders: true } },
       },
     });
     if (!merchant) throw new NotFoundException('Merchant not found');
@@ -165,9 +205,6 @@ export class StoresService {
     return { ...merchant, location: locationsMap[id] || null };
   }
 
-  /**
-   * POST /admin/stores
-   */
   async createMerchant(data: {
     email: string;
     password: string;
@@ -191,18 +228,22 @@ export class StoresService {
     masterCategoryId?: string;
     subCategoryIds?: string[];
   }) {
+    // 1. Validation (all fields)
+    this.validateCreateMerchant(data);
+
+    // 2. Check phone in DB
     const existingUser = await this.prisma.user.findUnique({
       where: { phone: data.phone },
     });
     if (existingUser) throw new ConflictException('Phone already registered');
 
+    // 3. Validate category
     if (data.masterCategoryId) {
       const mc = await this.prisma.masterCategory.findUnique({
         where: { id: data.masterCategoryId },
       });
       if (!mc) throw new BadRequestException('Master category not found');
     }
-
     if (data.subCategoryIds?.length) {
       const subs = await this.prisma.subCategory.findMany({
         where: { id: { in: data.subCategoryIds } },
@@ -212,6 +253,7 @@ export class StoresService {
       }
     }
 
+    // 4. Create Firebase user
     let firebaseUser: any;
     try {
       firebaseUser = await this.firebaseService.auth().createUser({
@@ -221,10 +263,12 @@ export class StoresService {
         displayName: data.name,
       });
     } catch (e: any) {
-      this.logger.error(`Firebase createUser failed: ${e.message}`);
-      throw new BadRequestException(`Firebase: ${e.message}`);
+      const code = e?.code || e?.errorInfo?.code || 'unknown';
+      this.logger.error(`Firebase createUser failed: ${code} - ${e.message}`);
+      throw new BadRequestException(this.translateFirebaseError(e));
     }
 
+    // 5. Create DB records in transaction
     try {
       const merchant = await this.prisma.$transaction(async (tx) => {
         const user = await tx.user.create({
@@ -268,18 +312,29 @@ export class StoresService {
 
       return this.findOneAdmin(merchant.id);
     } catch (error: any) {
+      // Rollback Firebase
       try {
         await this.firebaseService.auth().deleteUser(firebaseUser.uid);
       } catch (e: any) {
         this.logger.warn(`Firebase rollback failed: ${e.message}`);
       }
-      throw error;
+
+      // Translate Prisma errors
+      if (error.code === 'P2002') {
+        throw new ConflictException('Phone or data already exists');
+      }
+      if (error.code === 'P2003' || error.code === 'P2025') {
+        throw new BadRequestException('Related record not found (category/subcategory)');
+      }
+
+      this.logger.error(
+        `Merchant creation failed: ${error.message}`,
+        error.stack,
+      );
+      throw new BadRequestException(`فشل إنشاء المتجر: ${error.message}`);
     }
   }
 
-  /**
-   * PUT /admin/stores/:id
-   */
   async updateMerchant(
     id: string,
     data: {
@@ -306,6 +361,12 @@ export class StoresService {
 
     const { lat, lng, subCategoryIds, ...rest } = data;
 
+    if (rest.storeType && !['grocery', 'pharmacy', 'restaurant'].includes(rest.storeType)) {
+      throw new BadRequestException(
+        'storeType يجب أن يكون: grocery | pharmacy | restaurant',
+      );
+    }
+
     const updateData: any = { ...rest };
     if (subCategoryIds !== undefined) {
       updateData.subCategories = {
@@ -321,6 +382,16 @@ export class StoresService {
     }
 
     if (lat !== undefined && lng !== undefined) {
+      if (
+        typeof lat !== 'number' ||
+        typeof lng !== 'number' ||
+        lat < -90 ||
+        lat > 90 ||
+        lng < -180 ||
+        lng > 180
+      ) {
+        throw new BadRequestException('Invalid lat/lng');
+      }
       await this.prisma.$executeRaw`
         UPDATE "Merchant"
         SET location = ST_SetSRID(ST_MakePoint(${lng}::float, ${lat}::float), 4326)
@@ -331,9 +402,6 @@ export class StoresService {
     return this.findOneAdmin(id);
   }
 
-  /**
-   * PATCH /admin/stores/:id/status
-   */
   async updateStatus(id: string, status: string) {
     const allowedStatuses = ['PENDING', 'APPROVED', 'REJECTED', 'SUSPENDED'];
     if (!allowedStatuses.includes(status)) {
@@ -348,9 +416,6 @@ export class StoresService {
     });
   }
 
-  /**
-   * PATCH /admin/stores/:id/open
-   */
   async updateOpenStatus(id: string, isOpen: boolean) {
     await this.findOneAdmin(id);
     return this.prisma.merchant.update({
@@ -359,9 +424,6 @@ export class StoresService {
     });
   }
 
-  /**
-   * DELETE /admin/stores/:id (Soft delete - يحول status إلى SUSPENDED)
-   */
   async deleteMerchant(id: string) {
     await this.findOneAdmin(id);
     return this.prisma.merchant.update({
