@@ -535,6 +535,7 @@ export class OrdersService {
 
       const items = await tx.orderItem.findMany({ where: { orderId: id } });
       for (const item of items) {
+        if (!item.productId) continue;
         await tx.storeProduct.update({
           where: { id: item.productId },
           data: {
