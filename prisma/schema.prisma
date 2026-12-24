@@ -353,15 +353,15 @@ model Order {
 }
 
 model OrderItem {
-  id         String       @id @default(uuid())
+  id         String        @id @default(uuid())
   orderId    String
-  order      Order        @relation(fields: [orderId], references: [id])
-  productId  String
-  product    StoreProduct @relation(fields: [productId], references: [id])
+  order      Order         @relation(fields: [orderId], references: [id])
+  productId  String?
+  product    StoreProduct? @relation(fields: [productId], references: [id])
   quantity   Int
-  unitPrice  Decimal      @db.Decimal(10, 2)
-  totalPrice Decimal      @db.Decimal(10, 2)
-  createdAt  DateTime     @default(now())
+  unitPrice  Decimal       @db.Decimal(10, 2)
+  totalPrice Decimal       @db.Decimal(10, 2)
+  createdAt  DateTime      @default(now())
 }
 
 // ==========================================
