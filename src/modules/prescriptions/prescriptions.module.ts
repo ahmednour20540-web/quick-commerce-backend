@@ -1,0 +1,17 @@
+import { Module } from '@nestjs/common';
+import {
+  CustomerPrescriptionsController,
+  MerchantPrescriptionsController,
+} from './prescriptions.controller';
+import { PrescriptionsService } from './prescriptions.service';
+import { FirebaseAuthGuard } from '../../common/guards/firebase-auth.guard';
+import { RolesGuard } from '../../common/guards/roles.guard';
+
+@Module({
+  controllers: [
+    CustomerPrescriptionsController,
+    MerchantPrescriptionsController,
+  ],
+  providers: [PrescriptionsService, FirebaseAuthGuard, RolesGuard],
+})
+export class PrescriptionsModule {}
