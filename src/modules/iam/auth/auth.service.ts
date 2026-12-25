@@ -100,6 +100,30 @@ export class AuthService {
     return this.sanitize(user);
   }
 
+  /**
+   * حفظ FCM Token للمستخدم الحالي.
+   */
+  async saveFcmToken(firebaseUid: string, fcmToken: string) {
+    if (!fcmToken || !String(fcmToken).trim()) {
+      throw new BadRequestException('fcmToken is required');
+    }
+
+    const user = await this.prisma.user.findUnique({
+      where: { firebaseUid },
+      select: { id: true },
+    });
+    if (!user) {
+      throw new NotFoundException('User not found');
+    }
+
+    await this.prisma.user.update({
+      where: { firebaseUid },
+      data: { fcmToken: String(fcmToken).trim() },
+    });
+
+    return { message: 'FCM token saved successfully' };
+  }
+
   private sanitize(user: any) {
     if (!user) return user;
     const { ...safe } = user;
