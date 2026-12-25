@@ -15,6 +15,7 @@ import { PrescriptionsModule } from './modules/prescriptions/prescriptions.modul
 import { RatingsModule } from './modules/ratings/ratings.module';
 import { FavoritesModule } from './modules/favorites/favorites.module';
 import { AddressesModule } from './modules/addresses/addresses.module';
+import { WalletModule } from './modules/wallet/wallet.module';
 
 @Module({
   imports: [
@@ -34,6 +35,7 @@ import { AddressesModule } from './modules/addresses/addresses.module';
     RatingsModule,
     FavoritesModule,
     AddressesModule,
+    WalletModule,
   ],
 })
 export class AppModule {}
