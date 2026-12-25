@@ -139,6 +139,7 @@ model User {
   email       String?   @unique
   role        UserRole
   isSuspended Boolean   @default(false)
+  fcmToken    String?
   createdAt   DateTime  @default(now())
   updatedAt   DateTime  @updatedAt
 
