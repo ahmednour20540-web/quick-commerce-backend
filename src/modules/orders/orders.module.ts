@@ -8,8 +8,10 @@ import {
 import { OrdersService } from './orders.service';
 import { FirebaseAuthGuard } from '../../common/guards/firebase-auth.guard';
 import { RolesGuard } from '../../common/guards/roles.guard';
+import { PromoCodesModule } from '../promo-codes/promo-codes.module';
 
 @Module({
+  imports: [PromoCodesModule],
   controllers: [
     OrdersController,
     MerchantOrdersController,
