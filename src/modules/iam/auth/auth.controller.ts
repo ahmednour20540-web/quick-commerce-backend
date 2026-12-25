@@ -33,4 +33,17 @@ export class AuthController {
     }
     return this.authService.getProfile(firebaseUid);
   }
+
+  @UseGuards(FirebaseAuthGuard)
+  @Post('fcm-token')
+  async saveFcmToken(
+    @Req() req: any,
+    @Body('fcmToken') fcmToken: string,
+  ) {
+    const firebaseUid = req.user?.uid;
+    if (!firebaseUid) {
+      throw new UnauthorizedException('Invalid token payload');
+    }
+    return this.authService.saveFcmToken(firebaseUid, fcmToken);
+  }
 }
