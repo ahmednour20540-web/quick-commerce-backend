@@ -21,6 +21,8 @@ import { NotificationsModule } from './modules/notifications/notifications.modul
 import { DisputesModule } from './modules/disputes/disputes.module';
 import { PromoCodesModule } from './modules/promo-codes/promo-codes.module';
 import { ZonesModule } from './modules/zones/zones.module';
+import { PartnerRequestsModule } from './modules/partner-requests/partner-requests.module';
+import { FaqTermsModule } from './modules/faq-terms/faq-terms.module';
 
 @Module({
   imports: [
@@ -46,6 +48,8 @@ import { ZonesModule } from './modules/zones/zones.module';
     DisputesModule,
     PromoCodesModule,
     ZonesModule,
+    PartnerRequestsModule,
+    FaqTermsModule,
   ],
 })
 export class AppModule {}
