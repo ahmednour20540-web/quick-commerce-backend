@@ -7,13 +7,17 @@ import {
   Logger,
 } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
-import { OrderStatus } from '@prisma/client';
+import { OrderStatus, Prisma } from '@prisma/client';
+import { PromoCodesService } from '../promo-codes/promo-codes.service';
 
 @Injectable()
 export class OrdersService {
   private readonly logger = new Logger(OrdersService.name);
 
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly promoCodesService: PromoCodesService,
+  ) {}
 
   // ============================================
   // HELPERS
@@ -110,8 +114,6 @@ export class OrdersService {
 
     const deliveryFee = Number(store.deliveryFee);
     const paymentMethod = data.paymentMethod || 'CASH';
-    const amountToCollect =
-      paymentMethod === 'CASH' ? totalPrice + deliveryFee : 0;
     const estimatedDeliveryAt = new Date(
       Date.now() + (store.estimatedPrepTimeMinutes + 20) * 60000,
     );
@@ -121,41 +123,57 @@ export class OrdersService {
       include: { user: true },
     });
 
-    const order = await this.prisma.order.create({
-      data: {
-        customerId,
-        merchantId: data.storeId,
-        status: 'PENDING',
-        captainPhase: 'SEARCHING',
-        totalPrice,
-        deliveryFee,
-        paymentMethod,
-        paymentStatus: 'PENDING',
-        isPaid: false,
-        amountToCollect,
-        customerPhone: data.customerPhone || customer?.user.phone || '',
-        customerNotes: data.customerNotes,
-        estimatedDeliveryAt,
-        items: { create: orderItemsData },
-      },
-      include: { items: true, merchant: true },
-    });
+    return this.prisma.$transaction(async (tx) => {
+      let finalItemTotal = totalPrice;
 
-    if (data.lat && data.lng) {
-      await this.prisma.$executeRaw`
+      if (data.promoCode) {
+        const promoResult = await this.promoCodesService.applyPromoCode(
+          tx,
+          data.promoCode,
+          totalPrice,
+        );
+        finalItemTotal = Number(promoResult.finalTotal);
+      }
+
+      const amountToCollect =
+        paymentMethod === 'CASH' ? finalItemTotal + deliveryFee : 0;
+
+      const order = await tx.order.create({
+        data: {
+          customerId,
+          merchantId: data.storeId,
+          status: 'PENDING',
+          captainPhase: 'SEARCHING',
+          totalPrice: new Prisma.Decimal(finalItemTotal.toFixed(2)),
+          deliveryFee,
+          paymentMethod,
+          paymentStatus: 'PENDING',
+          isPaid: false,
+          amountToCollect: new Prisma.Decimal(amountToCollect.toFixed(2)),
+          customerPhone: data.customerPhone || customer?.user.phone || '',
+          customerNotes: data.customerNotes,
+          estimatedDeliveryAt,
+          items: { create: orderItemsData },
+        },
+        include: { items: true, merchant: true },
+      });
+
+      if (data.lat && data.lng) {
+        await tx.$executeRaw`
+          UPDATE "Order"
+          SET "customerLocation" = ST_SetSRID(ST_MakePoint(${data.lng}::float, ${data.lat}::float), 4326)
+          WHERE id = ${order.id};
+        `;
+      }
+
+      await tx.$executeRaw`
         UPDATE "Order"
-        SET "customerLocation" = ST_SetSRID(ST_MakePoint(${data.lng}::float, ${data.lat}::float), 4326)
+        SET "storeLocation" = (SELECT location FROM "Merchant" WHERE id = ${data.storeId})
         WHERE id = ${order.id};
       `;
-    }
 
-    await this.prisma.$executeRaw`
-      UPDATE "Order"
-      SET "storeLocation" = (SELECT location FROM "Merchant" WHERE id = ${data.storeId})
-      WHERE id = ${order.id};
-    `;
-
-    return order;
+      return order;
+    });
   }
 
   async listByCustomer(uid: string) {
