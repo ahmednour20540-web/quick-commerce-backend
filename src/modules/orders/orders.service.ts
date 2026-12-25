@@ -9,6 +9,7 @@ import {
 import { PrismaService } from '../../prisma/prisma.service';
 import { OrderStatus, Prisma } from '@prisma/client';
 import { PromoCodesService } from '../promo-codes/promo-codes.service';
+import { ZonesService } from '../zones/zones.service';
 
 @Injectable()
 export class OrdersService {
@@ -17,6 +18,7 @@ export class OrdersService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly promoCodesService: PromoCodesService,
+    private readonly zonesService: ZonesService,
   ) {}
 
   // ============================================
@@ -112,7 +114,15 @@ export class OrdersService {
       );
     }
 
-    const deliveryFee = Number(store.deliveryFee);
+    let deliveryFee = Number(store.deliveryFee);
+    const zoneDeliveryPrice = await this.zonesService.findDeliveryPriceByPoint(
+      data.lat ? Number(data.lat) : undefined,
+      data.lng ? Number(data.lng) : undefined,
+    );
+    if (zoneDeliveryPrice !== null) {
+      deliveryFee = Number(zoneDeliveryPrice);
+    }
+
     const paymentMethod = data.paymentMethod || 'CASH';
     const estimatedDeliveryAt = new Date(
       Date.now() + (store.estimatedPrepTimeMinutes + 20) * 60000,
