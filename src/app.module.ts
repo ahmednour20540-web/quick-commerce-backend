@@ -20,6 +20,7 @@ import { BannersModule } from './modules/banners/banners.module';
 import { NotificationsModule } from './modules/notifications/notifications.module';
 import { DisputesModule } from './modules/disputes/disputes.module';
 import { PromoCodesModule } from './modules/promo-codes/promo-codes.module';
+import { ZonesModule } from './modules/zones/zones.module';
 
 @Module({
   imports: [
@@ -44,6 +45,7 @@ import { PromoCodesModule } from './modules/promo-codes/promo-codes.module';
     NotificationsModule,
     DisputesModule,
     PromoCodesModule,
+    ZonesModule,
   ],
 })
 export class AppModule {}
