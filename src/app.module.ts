@@ -23,6 +23,8 @@ import { PromoCodesModule } from './modules/promo-codes/promo-codes.module';
 import { ZonesModule } from './modules/zones/zones.module';
 import { PartnerRequestsModule } from './modules/partner-requests/partner-requests.module';
 import { FaqTermsModule } from './modules/faq-terms/faq-terms.module';
+import { FinanceModule } from './modules/finance/finance.module';
+import { AdminsModule } from './modules/admins/admins.module';
 
 @Module({
   imports: [
@@ -50,6 +52,8 @@ import { FaqTermsModule } from './modules/faq-terms/faq-terms.module';
     ZonesModule,
     PartnerRequestsModule,
     FaqTermsModule,
+    FinanceModule,
+    AdminsModule,
   ],
 })
 export class AppModule {}
