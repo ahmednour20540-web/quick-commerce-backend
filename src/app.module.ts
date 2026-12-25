@@ -19,6 +19,7 @@ import { WalletModule } from './modules/wallet/wallet.module';
 import { BannersModule } from './modules/banners/banners.module';
 import { NotificationsModule } from './modules/notifications/notifications.module';
 import { DisputesModule } from './modules/disputes/disputes.module';
+import { PromoCodesModule } from './modules/promo-codes/promo-codes.module';
 
 @Module({
   imports: [
@@ -42,6 +43,7 @@ import { DisputesModule } from './modules/disputes/disputes.module';
     BannersModule,
     NotificationsModule,
     DisputesModule,
+    PromoCodesModule,
   ],
 })
 export class AppModule {}
