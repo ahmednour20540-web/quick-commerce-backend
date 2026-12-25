@@ -158,7 +158,9 @@ model Admin {
   createdAt DateTime  @default(now())
   updatedAt DateTime  @updatedAt
 
-  settlements Settlement[]
+  settlements     Settlement[]
+  processedPayouts Payout[]     @relation("ProcessedPayouts")
+  auditLogs       AuditLog[]
 }
 
 model Customer {
@@ -207,12 +209,14 @@ model Merchant {
   createdAt                DateTime  @default(now())
   updatedAt                DateTime  @updatedAt
 
-  storeProducts StoreProduct[]
-  orders        Order[]
-  stories       Story[]
-  prescriptions Prescription[]
-  ratings       Rating[]
-  favorites     Favorite[]
+  storeProducts       StoreProduct[]
+  orders              Order[]
+  stories             Story[]
+  prescriptions       Prescription[]
+  ratings             Rating[]
+  favorites           Favorite[]
+  categoryCommissions CategoryCommission[]
+  payouts             Payout[]
 }
 
 model Captain {
@@ -261,9 +265,10 @@ model SubCategory {
   createdAt        DateTime       @default(now())
   updatedAt        DateTime       @updatedAt
 
-  masterProducts MasterProduct[]
-  storeProducts  StoreProduct[]
-  merchants      Merchant[]     @relation("MerchantSubCategories")
+  masterProducts      MasterProduct[]
+  storeProducts       StoreProduct[]
+  merchants           Merchant[]     @relation("MerchantSubCategories")
+  categoryCommissions CategoryCommission[]
 }
 
 model MasterProduct {
@@ -647,4 +652,45 @@ model Terms {
   title    String
   content  String
   isActive Boolean @default(true)
+}
+
+// ==========================================
+// M16: CATEGORY COMMISSIONS + PAYOUTS + AUDIT LOG
+// ==========================================
+
+model CategoryCommission {
+  id             String      @id @default(uuid())
+  merchantId     String
+  merchant       Merchant    @relation(fields: [merchantId], references: [id])
+  subCategoryId  String
+  subCategory    SubCategory @relation(fields: [subCategoryId], references: [id])
+  percentage     Float
+  createdAt      DateTime    @default(now())
+  updatedAt      DateTime    @updatedAt
+
+  @@unique([merchantId, subCategoryId])
+}
+
+model Payout {
+  id                 String   @id @default(uuid())
+  merchantId         String
+  merchant           Merchant @relation(fields: [merchantId], references: [id])
+  amount             Decimal  @db.Decimal(10, 2)
+  status             String   @default("PENDING")
+  notes              String?
+  processedByAdminId String?
+  processedBy        Admin?   @relation("ProcessedPayouts", fields: [processedByAdminId], references: [id])
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+}
+
+model AuditLog {
+  id         String   @id @default(uuid())
+  adminId    String?
+  admin      Admin?   @relation(fields: [adminId], references: [id])
+  action     String
+  entityType String
+  entityId   String?
+  details    Json?
+  createdAt  DateTime @default(now())
 }
