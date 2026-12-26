@@ -10,9 +10,10 @@ import { FirebaseAuthGuard } from '../../common/guards/firebase-auth.guard';
 import { RolesGuard } from '../../common/guards/roles.guard';
 import { PromoCodesModule } from '../promo-codes/promo-codes.module';
 import { ZonesModule } from '../zones/zones.module';
+import { NotificationsModule } from '../notifications/notifications.module';
 
 @Module({
-  imports: [PromoCodesModule, ZonesModule],
+  imports: [PromoCodesModule, ZonesModule, NotificationsModule],
   controllers: [
     OrdersController,
     MerchantOrdersController,
