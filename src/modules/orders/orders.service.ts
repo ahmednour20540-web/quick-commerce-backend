@@ -636,6 +636,52 @@ export class OrdersService {
         },
       });
 
+      // ✅ M16: Commission (per-category override else merchant.commissionRate)
+      const merchant = await tx.merchant.findUnique({
+        where: { id: order.merchantId },
+        select: { commissionRate: true },
+      });
+      const defaultRate = merchant?.commissionRate ?? 10;
+      let totalCommission = 0;
+
+      for (const item of items) {
+        let rate = defaultRate;
+        if (item.productId) {
+          const product = await tx.storeProduct.findUnique({
+            where: { id: item.productId },
+            select: { subCategoryId: true },
+          });
+          if (product?.subCategoryId) {
+            const catComm = await tx.categoryCommission.findUnique({
+              where: {
+                merchantId_subCategoryId: {
+                  merchantId: order.merchantId,
+                  subCategoryId: product.subCategoryId,
+                },
+              },
+            });
+            if (catComm) {
+              rate = catComm.percentage;
+            }
+          }
+        }
+        totalCommission += (Number(item.totalPrice) * rate) / 100;
+      }
+
+      if (totalCommission > 0) {
+        await tx.transaction.create({
+          data: {
+            accountId: order.merchantId,
+            accountType: 'MERCHANT',
+            amount: new Prisma.Decimal(totalCommission.toFixed(2)),
+            type: 'COMMISSION',
+            status: 'COMPLETED',
+            orderId: order.id,
+            description: `Platform commission for order #${order.id}`,
+          },
+        });
+      }
+
       return updated;
     });
   }
