@@ -5,8 +5,9 @@ import {
   BadRequestException,
   Logger,
 } from '@nestjs/common';
-import { Prisma, PrescriptionStatus } from '@prisma/client';
+import { NotificationType, Prisma, PrescriptionStatus } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
+import { NotificationsService } from '../notifications/notifications.service';
 import { v2 as cloudinary } from 'cloudinary';
 
 const UUID_REGEX =
@@ -16,7 +17,10 @@ const UUID_REGEX =
 export class PrescriptionsService {
   private readonly logger = new Logger(PrescriptionsService.name);
 
-  constructor(private readonly prisma: PrismaService) {
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly notificationsService: NotificationsService,
+  ) {
     cloudinary.config({
       cloud_name: process.env.CLOUDINARY_CLOUD_NAME,
       api_key: process.env.CLOUDINARY_API_KEY,
@@ -104,7 +108,7 @@ export class PrescriptionsService {
       throw new BadRequestException('Pharmacy is not approved');
     }
 
-    return this.prisma.prescription.create({
+    const prescription = await this.prisma.prescription.create({
       data: {
         customerId: customer.id,
         pharmacyId: pharmacy.id,
@@ -113,6 +117,16 @@ export class PrescriptionsService {
       },
       include: { items: true },
     });
+
+    await this.notificationsService.notifyUser(
+      pharmacy.userId,
+      'New Prescription Request',
+      `A new prescription #${prescription.id.slice(0, 8)} has been submitted`,
+      NotificationType.PRESCRIPTION,
+      { prescriptionId: prescription.id, event: 'PRESCRIPTION_NEW' },
+    );
+
+    return prescription;
   }
 
   async customerList(uid: string, status?: PrescriptionStatus) {
@@ -154,10 +168,14 @@ export class PrescriptionsService {
         pharmacy: {
           select: {
             id: true,
+            userId: true,
             storeName: true,
             logoUrl: true,
             deliveryFee: true,
           },
+        },
+        customer: {
+          select: { id: true, userId: true },
         },
         order: {
           select: {
@@ -213,7 +231,7 @@ export class PrescriptionsService {
     const deliveryFee = prescription.pharmacy.deliveryFee;
     const amountToCollect = subtotal.add(deliveryFee);
 
-    return this.prisma.$transaction(async (tx) => {
+    const result = await this.prisma.$transaction(async (tx) => {
       const order = await tx.order.create({
         data: {
           customerId: customer.id,
@@ -245,6 +263,16 @@ export class PrescriptionsService {
 
       return { prescription: updated, order };
     });
+
+    await this.notificationsService.notifyUser(
+      prescription.pharmacy.userId,
+      'Prescription Approved',
+      `Customer approved prescription #${id.slice(0, 8)} — Order #${result.order.id.slice(0, 8)} created`,
+      NotificationType.NEW_ORDER,
+      { prescriptionId: id, orderId: result.order.id, event: 'PRESCRIPTION_CONVERTED' },
+    );
+
+    return result;
   }
 
   async customerReject(uid: string, id: string) {
@@ -259,10 +287,20 @@ export class PrescriptionsService {
       );
     }
 
-    return this.prisma.prescription.update({
+    const updated = await this.prisma.prescription.update({
       where: { id },
       data: { status: 'REJECTED' },
     });
+
+    await this.notificationsService.notifyUser(
+      prescription.pharmacy.userId,
+      'Prescription Rejected',
+      `Customer rejected prescription #${id.slice(0, 8)}`,
+      NotificationType.REJECTED,
+      { prescriptionId: id, event: 'PRESCRIPTION_REJECTED' },
+    );
+
+    return updated;
   }
 
   async merchantList(uid: string, status?: PrescriptionStatus) {
@@ -309,6 +347,7 @@ export class PrescriptionsService {
 
     const prescription = await this.prisma.prescription.findUnique({
       where: { id },
+      include: { customer: { select: { userId: true } } },
     });
     if (!prescription || prescription.pharmacyId !== pharmacy.id) {
       throw new NotFoundException('Prescription not found');
@@ -337,7 +376,7 @@ export class PrescriptionsService {
       }
     }
 
-    return this.prisma.$transaction(async (tx) => {
+    const updated = await this.prisma.$transaction(async (tx) => {
       await tx.prescriptionItem.deleteMany({ where: { prescriptionId: id } });
 
       await tx.prescriptionItem.createMany({
@@ -355,6 +394,16 @@ export class PrescriptionsService {
         include: { items: true },
       });
     });
+
+    await this.notificationsService.notifyUser(
+      prescription.customer.userId,
+      'Prescription Quote Ready',
+      `Pharmacy sent a quote for your prescription #${id.slice(0, 8)}`,
+      NotificationType.PRESCRIPTION,
+      { prescriptionId: id, event: 'QUOTE_SENT' },
+    );
+
+    return updated;
   }
 
   async merchantReject(uid: string, id: string) {
@@ -366,6 +415,7 @@ export class PrescriptionsService {
 
     const prescription = await this.prisma.prescription.findUnique({
       where: { id },
+      include: { customer: { select: { userId: true } } },
     });
     if (!prescription || prescription.pharmacyId !== pharmacy.id) {
       throw new NotFoundException('Prescription not found');
@@ -376,9 +426,19 @@ export class PrescriptionsService {
       );
     }
 
-    return this.prisma.prescription.update({
+    const updated = await this.prisma.prescription.update({
       where: { id },
       data: { status: 'REJECTED' },
     });
+
+    await this.notificationsService.notifyUser(
+      prescription.customer.userId,
+      'Prescription Rejected',
+      `Pharmacy rejected your prescription #${id.slice(0, 8)}`,
+      NotificationType.REJECTED,
+      { prescriptionId: id, event: 'PRESCRIPTION_REJECTED' },
+    );
+
+    return updated;
   }
 }
