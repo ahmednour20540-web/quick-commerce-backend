@@ -7,9 +7,10 @@ import {
   Logger,
 } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
-import { OrderStatus, Prisma } from '@prisma/client';
+import { NotificationType, OrderStatus, Prisma } from '@prisma/client';
 import { PromoCodesService } from '../promo-codes/promo-codes.service';
 import { ZonesService } from '../zones/zones.service';
+import { NotificationsService } from '../notifications/notifications.service';
 
 @Injectable()
 export class OrdersService {
@@ -19,6 +20,7 @@ export class OrdersService {
     private readonly prisma: PrismaService,
     private readonly promoCodesService: PromoCodesService,
     private readonly zonesService: ZonesService,
+    private readonly notificationsService: NotificationsService,
   ) {}
 
   // ============================================
@@ -133,7 +135,7 @@ export class OrdersService {
       include: { user: true },
     });
 
-    return this.prisma.$transaction(async (tx) => {
+    const order = await this.prisma.$transaction(async (tx) => {
       let finalItemTotal = totalPrice;
 
       if (data.promoCode) {
@@ -148,7 +150,7 @@ export class OrdersService {
       const amountToCollect =
         paymentMethod === 'CASH' ? finalItemTotal + deliveryFee : 0;
 
-      const order = await tx.order.create({
+      const createdOrder = await tx.order.create({
         data: {
           customerId,
           merchantId: data.storeId,
@@ -172,18 +174,29 @@ export class OrdersService {
         await tx.$executeRaw`
           UPDATE "Order"
           SET "customerLocation" = ST_SetSRID(ST_MakePoint(${data.lng}::float, ${data.lat}::float), 4326)
-          WHERE id = ${order.id};
+          WHERE id = ${createdOrder.id};
         `;
       }
 
       await tx.$executeRaw`
         UPDATE "Order"
         SET "storeLocation" = (SELECT location FROM "Merchant" WHERE id = ${data.storeId})
-        WHERE id = ${order.id};
+        WHERE id = ${createdOrder.id};
       `;
 
-      return order;
+      return createdOrder;
     });
+
+    // M17: Notify Merchant about new order
+    await this.notificationsService.notifyUser(
+      store.userId,
+      'New Order Received',
+      `You have a new order #${order.id.slice(0, 8)}`,
+      NotificationType.NEW_ORDER,
+      { orderId: order.id, event: 'ORDER_CREATED' },
+    );
+
+    return order;
   }
 
   async listByCustomer(uid: string) {
@@ -237,7 +250,10 @@ export class OrdersService {
 
   async cancel(uid: string, id: string) {
     const customerId = await this.getCustomerIdByUid(uid);
-    const order = await this.prisma.order.findUnique({ where: { id } });
+    const order = await this.prisma.order.findUnique({
+      where: { id },
+      include: { merchant: { select: { userId: true } } },
+    });
     if (!order) throw new NotFoundException('Order not found');
     if (order.customerId !== customerId)
       throw new ForbiddenException('Access denied');
@@ -246,10 +262,20 @@ export class OrdersService {
       throw new BadRequestException('Cannot cancel order at this stage');
     }
 
-    return this.prisma.order.update({
+    const updated = await this.prisma.order.update({
       where: { id },
       data: { status: 'CANCELLED' },
     });
+
+    await this.notificationsService.notifyUser(
+      order.merchant.userId,
+      'Order Cancelled',
+      `Order #${order.id.slice(0, 8)} has been cancelled by customer`,
+      NotificationType.WARNING,
+      { orderId: order.id, event: 'ORDER_CANCELLED' },
+    );
+
+    return updated;
   }
 
   // ============================================
@@ -298,38 +324,61 @@ export class OrdersService {
     const merchantId = await this.getMerchantIdByUid(uid);
     const order = await this.prisma.order.findFirst({
       where: { id, merchantId },
+      include: { customer: { select: { userId: true } } },
     });
     if (!order) throw new NotFoundException('Order not found');
     if (order.status !== 'PENDING') {
       throw new BadRequestException('Order is not pending');
     }
 
-    return this.prisma.order.update({
+    const updated = await this.prisma.order.update({
       where: { id },
       data: { status: 'PREPARING' },
     });
+
+    await this.notificationsService.notifyUser(
+      order.customer.userId,
+      'Order Accepted',
+      `Your order #${order.id.slice(0, 8)} is now being prepared`,
+      NotificationType.NEW_ORDER,
+      { orderId: order.id, status: 'PREPARING' },
+    );
+
+    return updated;
   }
 
   async merchantReject(uid: string, id: string, reason: string) {
     const merchantId = await this.getMerchantIdByUid(uid);
     const order = await this.prisma.order.findFirst({
       where: { id, merchantId },
+      include: { customer: { select: { userId: true } } },
     });
     if (!order) throw new NotFoundException('Order not found');
     if (!['PENDING', 'PREPARING'].includes(order.status)) {
       throw new BadRequestException('Cannot reject order at this stage');
     }
 
-    return this.prisma.order.update({
+    const updated = await this.prisma.order.update({
       where: { id },
       data: { status: 'REJECTED' },
     });
+
+    await this.notificationsService.notifyUser(
+      order.customer.userId,
+      'Order Rejected',
+      `Your order #${order.id.slice(0, 8)} was rejected${reason ? `: ${reason}` : ''}`,
+      NotificationType.REJECTED,
+      { orderId: order.id, status: 'REJECTED' },
+    );
+
+    return updated;
   }
 
   async merchantReady(uid: string, id: string) {
     const merchantId = await this.getMerchantIdByUid(uid);
     const order = await this.prisma.order.findFirst({
       where: { id, merchantId },
+      include: { customer: { select: { userId: true } } },
     });
     if (!order) throw new NotFoundException('Order not found');
     if (order.status !== 'PREPARING') {
@@ -338,16 +387,48 @@ export class OrdersService {
 
     const otp = this.generateOtp();
 
-    return this.prisma.order.update({
+    const updated = await this.prisma.order.update({
       where: { id },
       data: { status: 'READY', deliveryOtp: otp },
     });
+
+    // Notify Customer
+    await this.notificationsService.notifyUser(
+      order.customer.userId,
+      'Order Ready',
+      `Your order #${order.id.slice(0, 8)} is ready and waiting for a captain`,
+      NotificationType.NEW_ORDER,
+      { orderId: order.id, status: 'READY' },
+    );
+
+    // Notify ONLINE active Captains
+    const onlineCaptains = await this.prisma.captain.findMany({
+      where: {
+        onlineStatus: 'ONLINE',
+        status: 'ACTIVE',
+        user: { isSuspended: false },
+      },
+      select: { userId: true },
+    });
+
+    if (onlineCaptains.length > 0) {
+      await this.notificationsService.notifyManyUsers(
+        onlineCaptains.map((c) => c.userId),
+        'New Order Available',
+        `A new order #${order.id.slice(0, 8)} is available for pickup`,
+        NotificationType.NEW_ORDER,
+        { orderId: order.id, status: 'READY' },
+      );
+    }
+
+    return updated;
   }
 
   async merchantConfirmHandover(uid: string, id: string, otp: string) {
     const merchantId = await this.getMerchantIdByUid(uid);
     const order = await this.prisma.order.findFirst({
       where: { id, merchantId },
+      include: { customer: { select: { userId: true } } },
     });
     if (!order) throw new NotFoundException('Order not found');
     if (order.status !== 'ASSIGNED') {
@@ -362,7 +443,7 @@ export class OrdersService {
       throw new BadRequestException('Invalid OTP');
     }
 
-    return this.prisma.order.update({
+    const updated = await this.prisma.order.update({
       where: { id },
       data: {
         status: 'PICKED_UP',
@@ -370,6 +451,16 @@ export class OrdersService {
         captainPhase: 'HANDED_OVER',
       },
     });
+
+    await this.notificationsService.notifyUser(
+      order.customer.userId,
+      'Order Picked Up',
+      `Your order #${order.id.slice(0, 8)} has been picked up by the captain`,
+      NotificationType.NEW_ORDER,
+      { orderId: order.id, status: 'PICKED_UP' },
+    );
+
+    return updated;
   }
 
   // ============================================
@@ -509,13 +600,39 @@ export class OrdersService {
       data: { onlineStatus: 'BUSY' },
     });
 
-    return this.prisma.order.findUnique({ where: { id } });
+    const updated = await this.prisma.order.findUnique({
+      where: { id },
+      include: {
+        customer: { select: { userId: true } },
+        merchant: { select: { userId: true } },
+      },
+    });
+
+    if (updated) {
+      await this.notificationsService.notifyUser(
+        updated.customer.userId,
+        'Captain Assigned',
+        `A captain has accepted your order #${updated.id.slice(0, 8)}`,
+        NotificationType.NEW_ORDER,
+        { orderId: updated.id, status: 'ASSIGNED' },
+      );
+      await this.notificationsService.notifyUser(
+        updated.merchant.userId,
+        'Captain Assigned',
+        `Captain is on the way to pick up order #${updated.id.slice(0, 8)}`,
+        NotificationType.NEW_ORDER,
+        { orderId: updated.id, status: 'ASSIGNED' },
+      );
+    }
+
+    return updated;
   }
 
   async captainStartDelivery(uid: string, id: string) {
     const captainId = await this.getCaptainIdByUid(uid);
     const order = await this.prisma.order.findFirst({
       where: { id, captainId },
+      include: { customer: { select: { userId: true } } },
     });
     if (!order) throw new NotFoundException('Order not found');
 
@@ -525,13 +642,23 @@ export class OrdersService {
       );
     }
 
-    return this.prisma.order.update({
+    const updated = await this.prisma.order.update({
       where: { id },
       data: {
         status: 'ON_THE_WAY',
         captainPhase: 'ON_THE_WAY',
       },
     });
+
+    await this.notificationsService.notifyUser(
+      order.customer.userId,
+      'Order On The Way',
+      `Your order #${order.id.slice(0, 8)} is on the way`,
+      NotificationType.NEW_ORDER,
+      { orderId: order.id, status: 'ON_THE_WAY' },
+    );
+
+    return updated;
   }
 
   async captainDeliver(uid: string, id: string, otp: string) {
@@ -548,7 +675,7 @@ export class OrdersService {
       throw new BadRequestException('Invalid OTP');
     }
 
-    return this.prisma.$transaction(async (tx) => {
+    const result = await this.prisma.$transaction(async (tx) => {
       const updated = await tx.order.update({
         where: { id },
         data: {
@@ -595,7 +722,6 @@ export class OrdersService {
         data: captainUpdate,
       });
 
-      // ✅ Captain earning (delivery fee)
       await tx.transaction.create({
         data: {
           accountId: captainId,
@@ -608,7 +734,6 @@ export class OrdersService {
         },
       });
 
-      // ✅ Captain cash collected (CASH only) — uses CASH_COLLECTED enum
       if (order.paymentMethod === 'CASH') {
         await tx.transaction.create({
           data: {
@@ -623,7 +748,6 @@ export class OrdersService {
         });
       }
 
-      // ✅ Merchant earning
       await tx.transaction.create({
         data: {
           accountId: order.merchantId,
@@ -636,7 +760,7 @@ export class OrdersService {
         },
       });
 
-      // ✅ M16: Commission (per-category override else merchant.commissionRate)
+      // M16: Commission (per-category override else merchant.commissionRate)
       const merchant = await tx.merchant.findUnique({
         where: { id: order.merchantId },
         select: { commissionRate: true },
@@ -684,6 +808,33 @@ export class OrdersService {
 
       return updated;
     });
+
+    const notifyData = await this.prisma.order.findUnique({
+      where: { id },
+      include: {
+        customer: { select: { userId: true } },
+        merchant: { select: { userId: true } },
+      },
+    });
+
+    if (notifyData) {
+      await this.notificationsService.notifyUser(
+        notifyData.customer.userId,
+        'Order Delivered',
+        `Your order #${id.slice(0, 8)} has been delivered. Enjoy!`,
+        NotificationType.DELIVERED,
+        { orderId: id, status: 'DELIVERED' },
+      );
+      await this.notificationsService.notifyUser(
+        notifyData.merchant.userId,
+        'Order Delivered',
+        `Order #${id.slice(0, 8)} has been delivered successfully`,
+        NotificationType.DELIVERED,
+        { orderId: id, status: 'DELIVERED' },
+      );
+    }
+
+    return result;
   }
 
   // ============================================
@@ -760,7 +911,10 @@ export class OrdersService {
   }
 
   async adminAssignCaptain(id: string, captainId: string) {
-    const order = await this.prisma.order.findUnique({ where: { id } });
+    const order = await this.prisma.order.findUnique({
+      where: { id },
+      include: { customer: { select: { userId: true } } },
+    });
     if (!order) throw new NotFoundException('Order not found');
     if (order.captainId) {
       throw new ConflictException('Order already has a captain');
@@ -780,7 +934,7 @@ export class OrdersService {
       data: { onlineStatus: 'BUSY' },
     });
 
-    return this.prisma.order.update({
+    const updated = await this.prisma.order.update({
       where: { id },
       data: {
         captainId,
@@ -788,6 +942,24 @@ export class OrdersService {
         captainPhase: 'ASSIGNED',
       },
     });
+
+    await this.notificationsService.notifyUser(
+      captain.userId,
+      'New Order Assignment',
+      `You have been assigned to order #${id.slice(0, 8)}`,
+      NotificationType.NEW_ORDER,
+      { orderId: id, status: 'ASSIGNED' },
+    );
+
+    await this.notificationsService.notifyUser(
+      order.customer.userId,
+      'Captain Assigned',
+      `A captain has been assigned to your order #${id.slice(0, 8)}`,
+      NotificationType.NEW_ORDER,
+      { orderId: id, status: 'ASSIGNED' },
+    );
+
+    return updated;
   }
 
   async adminUpdateStatus(id: string, status: OrderStatus) {
