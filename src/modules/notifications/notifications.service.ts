@@ -29,6 +29,71 @@ export class NotificationsService {
     return user;
   }
 
+  /**
+   * Helper: إنشاء Notification في DB + إرسال FCM Push لمستخدم واحد.
+   */
+  async notifyUser(
+    userId: string,
+    title: string,
+    body: string,
+    type: NotificationType,
+    data?: Record<string, string>,
+  ) {
+    try {
+      await this.prisma.notification.create({
+        data: {
+          userId,
+          title,
+          body,
+          type,
+        },
+      });
+
+      await this.fcmService.sendToUser(userId, title, body, data);
+      return { sent: true };
+    } catch (error: any) {
+      this.logger.error(`notifyUser failed: ${error.message}`);
+      return { sent: false };
+    }
+  }
+
+  /**
+   * Helper: إرسال إشعار لمجموعة مستخدمين (best-effort).
+   */
+  async notifyManyUsers(
+    userIds: string[],
+    title: string,
+    body: string,
+    type: NotificationType,
+    data?: Record<string, string>,
+  ) {
+    if (!userIds.length) return { sent: 0 };
+
+    try {
+      await this.prisma.notification.createMany({
+        data: userIds.map((userId) => ({
+          userId,
+          title,
+          body,
+          type,
+        })),
+      });
+
+      const results = await Promise.allSettled(
+        userIds.map((id) =>
+          this.fcmService.sendToUser(id, title, body, data),
+        ),
+      );
+      const sent = results.filter(
+        (r) => r.status === 'fulfilled' && r.value?.sent,
+      ).length;
+      return { sent };
+    } catch (error: any) {
+      this.logger.error(`notifyManyUsers failed: ${error.message}`);
+      return { sent: 0 };
+    }
+  }
+
   async list(
     uid: string,
     page = 1,
