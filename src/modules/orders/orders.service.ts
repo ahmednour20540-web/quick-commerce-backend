@@ -12,6 +12,9 @@ import { PromoCodesService } from '../promo-codes/promo-codes.service';
 import { ZonesService } from '../zones/zones.service';
 import { NotificationsService } from '../notifications/notifications.service';
 
+const UUID_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 @Injectable()
 export class OrdersService {
   private readonly logger = new Logger(OrdersService.name);
@@ -187,7 +190,6 @@ export class OrdersService {
       return createdOrder;
     });
 
-    // M17: Notify Merchant about new order
     await this.notificationsService.notifyUser(
       store.userId,
       'New Order Received',
@@ -392,7 +394,6 @@ export class OrdersService {
       data: { status: 'READY', deliveryOtp: otp },
     });
 
-    // Notify Customer
     await this.notificationsService.notifyUser(
       order.customer.userId,
       'Order Ready',
@@ -401,7 +402,6 @@ export class OrdersService {
       { orderId: order.id, status: 'READY' },
     );
 
-    // Notify ONLINE active Captains
     const onlineCaptains = await this.prisma.captain.findMany({
       where: {
         onlineStatus: 'ONLINE',
@@ -566,6 +566,14 @@ export class OrdersService {
   async captainAccept(uid: string, id: string) {
     const captainId = await this.getCaptainIdByUid(uid);
 
+    if (!id || !UUID_REGEX.test(id)) {
+      throw new ConflictException({
+        statusCode: 409,
+        code: 'ORDER_NOT_AVAILABLE',
+        message: 'Invalid order id',
+      });
+    }
+
     const activeOrderCount = await this.prisma.order.count({
       where: {
         captainId,
@@ -573,9 +581,11 @@ export class OrdersService {
       },
     });
     if (activeOrderCount > 0) {
-      throw new ConflictException(
-        'Captain already has an active order. Complete it first.',
-      );
+      throw new ConflictException({
+        statusCode: 409,
+        code: 'CAPTAIN_HAS_ACTIVE_ORDER',
+        message: 'Captain already has an active order. Complete it first.',
+      });
     }
 
     const affected = await this.prisma.$executeRaw`
@@ -590,9 +600,32 @@ export class OrdersService {
     `;
 
     if (affected === 0) {
-      throw new ConflictException(
-        'Order already accepted or no longer available',
-      );
+      const existingOrder = await this.prisma.order.findUnique({
+        where: { id },
+        select: { id: true, captainId: true, status: true },
+      });
+
+      if (!existingOrder) {
+        throw new ConflictException({
+          statusCode: 409,
+          code: 'ORDER_NOT_AVAILABLE',
+          message: 'Order not found or no longer available',
+        });
+      }
+
+      if (existingOrder.captainId) {
+        throw new ConflictException({
+          statusCode: 409,
+          code: 'ORDER_ALREADY_TAKEN',
+          message: 'Order already accepted by another captain',
+        });
+      }
+
+      throw new ConflictException({
+        statusCode: 409,
+        code: 'ORDER_NOT_AVAILABLE',
+        message: `Order is not available (current status: ${existingOrder.status})`,
+      });
     }
 
     await this.prisma.captain.update({
@@ -760,7 +793,6 @@ export class OrdersService {
         },
       });
 
-      // M16: Commission (per-category override else merchant.commissionRate)
       const merchant = await tx.merchant.findUnique({
         where: { id: order.merchantId },
         select: { commissionRate: true },
