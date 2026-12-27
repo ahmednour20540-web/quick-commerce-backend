@@ -25,6 +25,12 @@ import { Roles } from '../../common/decorators/roles.decorator';
 export class CaptainsController {
   constructor(private readonly captainsService: CaptainsService) {}
 
+  /** GET /captains/me — بيانات الكابتن الحالي */
+  @Get('me')
+  async getMe(@Req() req: any) {
+    return this.captainsService.captainGetMe(req.user.uid);
+  }
+
   /** PATCH /captains/status — ONLINE / OFFLINE / BUSY */
   @Patch('status')
   async updateStatus(@Req() req: any, @Body('status') status: string) {
