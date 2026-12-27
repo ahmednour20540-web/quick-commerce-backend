@@ -81,6 +81,31 @@ export class CaptainsService {
   }
 
   // ============================================
+  // CAPTAIN - PROFILE (Self)
+  // ============================================
+
+  async captainGetMe(uid: string) {
+    const { user, captain } = await this.getCaptainByUid(uid);
+    return {
+      id: captain.id,
+      userId: user.id,
+      firebaseUid: user.firebaseUid,
+      name: user.name,
+      phone: user.phone,
+      email: user.email,
+      role: user.role,
+      isSuspended: user.isSuspended,
+      vehicleType: captain.vehicleType,
+      onlineStatus: captain.onlineStatus,
+      status: captain.status,
+      rating: captain.rating,
+      profileImageUrl: captain.profileImageUrl,
+      currentCashInHand: captain.currentCashInHand,
+      totalEarnings: captain.totalEarnings,
+    };
+  }
+
+  // ============================================
   // CAPTAIN - STATUS
   // ============================================
 
