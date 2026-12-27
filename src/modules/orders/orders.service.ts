@@ -34,6 +34,42 @@ export class OrdersService {
     return Math.floor(1000 + Math.random() * 9000).toString();
   }
 
+  private calculateDistanceKm(
+    lat1: number,
+    lng1: number,
+    lat2: number,
+    lng2: number,
+  ): number {
+    const R = 6371;
+    const dLat = ((lat2 - lat1) * Math.PI) / 180;
+    const dLng = ((lng2 - lng1) * Math.PI) / 180;
+    const a =
+      Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+      Math.cos((lat1 * Math.PI) / 180) *
+        Math.cos((lat2 * Math.PI) / 180) *
+        Math.sin(dLng / 2) *
+        Math.sin(dLng / 2);
+    const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+    return R * c;
+  }
+
+  private async getStoreCoords(
+    merchantId: string,
+  ): Promise<{ lat: number; lng: number } | null> {
+    try {
+      const rows = await this.prisma.$queryRaw<any[]>`
+        SELECT ST_Y(location::geometry) AS lat, ST_X(location::geometry) AS lng
+        FROM "Merchant" WHERE id = ${merchantId} LIMIT 1;
+      `;
+      if (rows.length && rows[0].lat !== null && rows[0].lng !== null) {
+        return { lat: Number(rows[0].lat), lng: Number(rows[0].lng) };
+      }
+    } catch (e: any) {
+      this.logger.warn(`getStoreCoords failed: ${e.message}`);
+    }
+    return null;
+  }
+
   private async getCustomerIdByUid(uid: string): Promise<string> {
     const user = await this.prisma.user.findUnique({
       where: { firebaseUid: uid },
@@ -380,7 +416,10 @@ export class OrdersService {
     const merchantId = await this.getMerchantIdByUid(uid);
     const order = await this.prisma.order.findFirst({
       where: { id, merchantId },
-      include: { customer: { select: { userId: true } } },
+      include: {
+        customer: { select: { userId: true } },
+        merchant: { select: { storeName: true } },
+      },
     });
     if (!order) throw new NotFoundException('Order not found');
     if (order.status !== 'PREPARING') {
@@ -402,22 +441,57 @@ export class OrdersService {
       { orderId: order.id, status: 'READY' },
     );
 
+    // Notify ONLINE active Captains with enriched payload
     const onlineCaptains = await this.prisma.captain.findMany({
       where: {
         onlineStatus: 'ONLINE',
         status: 'ACTIVE',
         user: { isSuspended: false },
       },
-      select: { userId: true },
+      select: {
+        userId: true,
+        currentLat: true,
+        currentLng: true,
+      },
     });
 
     if (onlineCaptains.length > 0) {
-      await this.notificationsService.notifyManyUsers(
-        onlineCaptains.map((c) => c.userId),
-        'New Order Available',
-        `A new order #${order.id.slice(0, 8)} is available for pickup`,
-        NotificationType.NEW_ORDER,
-        { orderId: order.id, status: 'READY' },
+      const storeName = order.merchant?.storeName || '';
+      const deliveryFeeStr = String(order.deliveryFee);
+      const storeCoords = await this.getStoreCoords(merchantId);
+
+      await Promise.allSettled(
+        onlineCaptains.map((cap) => {
+          let distanceStr = '0';
+          if (
+            storeCoords &&
+            cap.currentLat !== null &&
+            cap.currentLng !== null
+          ) {
+            const distKm = this.calculateDistanceKm(
+              Number(cap.currentLat),
+              Number(cap.currentLng),
+              storeCoords.lat,
+              storeCoords.lng,
+            );
+            distanceStr = distKm.toFixed(1);
+          }
+
+          return this.notificationsService.notifyUser(
+            cap.userId,
+            'New Order Available',
+            `New order #${order.id.slice(0, 8)} from ${storeName} is available for pickup`,
+            NotificationType.NEW_ORDER,
+            {
+              orderId: order.id,
+              storeName,
+              distance: distanceStr,
+              deliveryFee: deliveryFeeStr,
+              status: 'READY',
+              event: 'NEW_ORDER_AVAILABLE',
+            },
+          );
+        }),
       );
     }
 
@@ -945,7 +1019,10 @@ export class OrdersService {
   async adminAssignCaptain(id: string, captainId: string) {
     const order = await this.prisma.order.findUnique({
       where: { id },
-      include: { customer: { select: { userId: true } } },
+      include: {
+        customer: { select: { userId: true } },
+        merchant: { select: { storeName: true } },
+      },
     });
     if (!order) throw new NotFoundException('Order not found');
     if (order.captainId) {
@@ -975,12 +1052,34 @@ export class OrdersService {
       },
     });
 
+    const storeName = order.merchant?.storeName || '';
+    let distanceStr = '0';
+    if (captain.currentLat !== null && captain.currentLng !== null) {
+      const storeCoords = await this.getStoreCoords(order.merchantId);
+      if (storeCoords) {
+        const distKm = this.calculateDistanceKm(
+          Number(captain.currentLat),
+          Number(captain.currentLng),
+          storeCoords.lat,
+          storeCoords.lng,
+        );
+        distanceStr = distKm.toFixed(1);
+      }
+    }
+
     await this.notificationsService.notifyUser(
       captain.userId,
       'New Order Assignment',
-      `You have been assigned to order #${id.slice(0, 8)}`,
+      `You have been assigned to order #${id.slice(0, 8)} from ${storeName}`,
       NotificationType.NEW_ORDER,
-      { orderId: id, status: 'ASSIGNED' },
+      {
+        orderId: id,
+        storeName,
+        distance: distanceStr,
+        deliveryFee: String(order.deliveryFee),
+        status: 'ASSIGNED',
+        event: 'ORDER_ASSIGNED',
+      },
     );
 
     await this.notificationsService.notifyUser(
