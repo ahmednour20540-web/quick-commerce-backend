@@ -59,7 +59,6 @@ export class MerchantStoresController {
 
   /**
    * GET /merchant/store/me
-   * Returns the merchant's full store data (including location + address)
    */
   @Get('me')
   async getMe(@Req() req: any) {
@@ -69,7 +68,6 @@ export class MerchantStoresController {
   /**
    * PATCH /merchant/store/location
    * Body: { lat, lng, address? }
-   * Updates PostGIS location + optional address (max 500 chars)
    */
   @Patch('location')
   async updateLocation(
@@ -117,7 +115,6 @@ export class AdminStoresController {
 
   /**
    * POST /admin/stores
-   * Body: { email, password, phone, name, storeType, storeName, address, lat, lng, ... }
    */
   @Post()
   async createMerchant(@Body() data: any) {
@@ -134,7 +131,6 @@ export class AdminStoresController {
 
   /**
    * PATCH /admin/stores/:id/status
-   * Body: { status: "APPROVED" | "REJECTED" | "PENDING" | "SUSPENDED" }
    */
   @Patch(':id/status')
   async updateStatus(
@@ -146,7 +142,6 @@ export class AdminStoresController {
 
   /**
    * PATCH /admin/stores/:id/open
-   * Body: { isOpen: true | false }
    */
   @Patch(':id/open')
   async updateOpenStatus(
@@ -158,8 +153,6 @@ export class AdminStoresController {
 
   /**
    * PATCH /admin/stores/:id/password
-   * Body: { newPassword: "NewPass@123456" }
-   * Requires: 6+ chars, letter + digit
    */
   @Patch(':id/password')
   async updatePassword(
@@ -167,6 +160,17 @@ export class AdminStoresController {
     @Body('newPassword') newPassword: string,
   ) {
     return this.storesService.updateMerchantPassword(id, newPassword);
+  }
+
+  /**
+   * DELETE /admin/stores/:id/permanent
+   * Hard Delete — SUPER_ADMIN only (defense-in-depth via service).
+   * Deletes merchant + related records atomically.
+   * 409 MERCHANT_HAS_ORDERS if any order exists.
+   */
+  @Delete(':id/permanent')
+  async permanentDeleteMerchant(@Req() req: any, @Param('id') id: string) {
+    return this.storesService.permanentDeleteMerchant(req.user.uid, id);
   }
 
   /**
