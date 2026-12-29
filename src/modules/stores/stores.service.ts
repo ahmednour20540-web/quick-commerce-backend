@@ -614,6 +614,7 @@ export class StoresService {
     ) {
       throw new ForbiddenException('ليس لديك صلاحية (SUPER_ADMIN فقط)');
     }
+    const adminId = adminUser.admin.id;
 
     // 2. Validate UUID
     if (!UUID_REGEX.test(id)) {
@@ -716,7 +717,7 @@ export class StoresService {
       // 5k. Audit Log (mandatory)
       await tx.auditLog.create({
         data: {
-          adminId: adminUser.admin.id,
+          adminId,
           action: 'MERCHANT_PERMANENT_DELETE',
           entityType: 'Merchant',
           entityId: id,
