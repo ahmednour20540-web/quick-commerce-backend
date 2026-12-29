@@ -3,11 +3,12 @@ import {
   NotFoundException,
   ConflictException,
   BadRequestException,
+  ForbiddenException,
   Logger,
 } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { FirebaseService } from '../../firebase/firebase.service';
-import { Prisma, StoreType, UserRole } from '@prisma/client';
+import { AdminRole, Prisma, StoreType, UserRole } from '@prisma/client';
 
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -593,6 +594,183 @@ export class StoresService {
       where: { id },
       data: { status: 'SUSPENDED' },
     });
+  }
+
+  /**
+   * Hard Delete — SUPER_ADMIN only
+   * Deletes merchant + all related records in one atomic transaction.
+   * Refuses if merchant has any Orders (financial/legal records).
+   * Deletes Firebase user (best-effort) + writes Audit Log.
+   */
+  async permanentDeleteMerchant(adminUid: string, id: string) {
+    // 1. Admin must be SUPER_ADMIN (defense-in-depth)
+    const adminUser = await this.prisma.user.findUnique({
+      where: { firebaseUid: adminUid },
+      include: { admin: true },
+    });
+    if (
+      !adminUser?.admin ||
+      adminUser.admin.adminRole !== AdminRole.SUPER_ADMIN
+    ) {
+      throw new ForbiddenException('ليس لديك صلاحية (SUPER_ADMIN فقط)');
+    }
+
+    // 2. Validate UUID
+    if (!UUID_REGEX.test(id)) {
+      throw new NotFoundException('المتجر غير موجود');
+    }
+
+    // 3. Fetch merchant with user
+    const merchant = await this.prisma.merchant.findUnique({
+      where: { id },
+      include: { user: true },
+    });
+    if (!merchant) {
+      throw new NotFoundException('المتجر غير موجود');
+    }
+
+    // 4. Refuse if merchant has orders (protect financial/legal records)
+    const ordersCount = await this.prisma.order.count({
+      where: { merchantId: id },
+    });
+    if (ordersCount > 0) {
+      throw new ConflictException({
+        statusCode: 409,
+        code: 'MERCHANT_HAS_ORDERS',
+        message:
+          'لا يمكن حذف متجر له طلبات. استخدم Soft Delete (SUSPENDED) بدلاً من ذلك.',
+      });
+    }
+
+    // 5. Atomic delete (FK-safe order)
+    const result = await this.prisma.$transaction(async (tx) => {
+      // 5a. StoryViews (FK → Story)
+      const stories = await tx.story.findMany({
+        where: { merchantId: id },
+        select: { id: true },
+      });
+      const storyIds = stories.map((s) => s.id);
+
+      const storyViewsDel = storyIds.length
+        ? await tx.storyView.deleteMany({
+            where: { storyId: { in: storyIds } },
+          })
+        : { count: 0 };
+
+      // 5b. Stories (FK → Merchant)
+      const storiesDel = await tx.story.deleteMany({
+        where: { merchantId: id },
+      });
+
+      // 5c. Favorites (FK → Merchant)
+      const favoritesDel = await tx.favorite.deleteMany({
+        where: { merchantId: id },
+      });
+
+      // 5d. Ratings (FK → Merchant)
+      const ratingsDel = await tx.rating.deleteMany({
+        where: { merchantId: id },
+      });
+
+      // 5e. PrescriptionItems (FK → Prescription) + Prescriptions (FK → Merchant)
+      const prescriptions = await tx.prescription.findMany({
+        where: { pharmacyId: id },
+        select: { id: true },
+      });
+      const prescriptionIds = prescriptions.map((p) => p.id);
+
+      const prescriptionItemsDel = prescriptionIds.length
+        ? await tx.prescriptionItem.deleteMany({
+            where: { prescriptionId: { in: prescriptionIds } },
+          })
+        : { count: 0 };
+
+      const prescriptionsDel = await tx.prescription.deleteMany({
+        where: { pharmacyId: id },
+      });
+
+      // 5f. StoreProducts (FK → Merchant)
+      const storeProductsDel = await tx.storeProduct.deleteMany({
+        where: { merchantId: id },
+      });
+
+      // 5g. CategoryCommissions (FK → Merchant)
+      const categoryCommissionsDel = await tx.categoryCommission.deleteMany({
+        where: { merchantId: id },
+      });
+
+      // 5h. Payouts (FK → Merchant)
+      const payoutsDel = await tx.payout.deleteMany({
+        where: { merchantId: id },
+      });
+
+      // 5i. Merchant itself
+      await tx.merchant.delete({ where: { id } });
+
+      // 5j. User's notifications + User record
+      await tx.notification.deleteMany({
+        where: { userId: merchant.userId },
+      });
+      await tx.user.delete({ where: { id: merchant.userId } });
+
+      // 5k. Audit Log (mandatory)
+      await tx.auditLog.create({
+        data: {
+          adminId: adminUser.admin.id,
+          action: 'MERCHANT_PERMANENT_DELETE',
+          entityType: 'Merchant',
+          entityId: id,
+          details: {
+            storeName: merchant.storeName,
+            ownerEmail: merchant.user.email,
+            ownerPhone: merchant.user.phone,
+            deletedCounts: {
+              storeProducts: storeProductsDel.count,
+              stories: storiesDel.count,
+              storyViews: storyViewsDel.count,
+              favorites: favoritesDel.count,
+              ratings: ratingsDel.count,
+              prescriptions: prescriptionsDel.count,
+              prescriptionItems: prescriptionItemsDel.count,
+              categoryCommissions: categoryCommissionsDel.count,
+              payouts: payoutsDel.count,
+            },
+          },
+        },
+      });
+
+      return {
+        deletedMerchantId: id,
+        firebaseUid: merchant.user.firebaseUid,
+        deletedCounts: {
+          storeProducts: storeProductsDel.count,
+          stories: storiesDel.count,
+          storyViews: storyViewsDel.count,
+          favorites: favoritesDel.count,
+          ratings: ratingsDel.count,
+          prescriptions: prescriptionsDel.count,
+          categoryCommissions: categoryCommissionsDel.count,
+          payouts: payoutsDel.count,
+        },
+      };
+    });
+
+    // 6. Delete Firebase user (best-effort, outside transaction)
+    try {
+      if (result.firebaseUid) {
+        await this.firebaseService.auth().deleteUser(result.firebaseUid);
+      }
+    } catch (e: any) {
+      this.logger.warn(
+        `Firebase deleteUser failed for ${result.firebaseUid}: ${e.message}`,
+      );
+    }
+
+    return {
+      message: 'تم حذف المتجر نهائياً',
+      deletedMerchantId: result.deletedMerchantId,
+      deletedCounts: result.deletedCounts,
+    };
   }
 
   // ============================================
