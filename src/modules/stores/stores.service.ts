@@ -1,9 +1,9 @@
-
 import {
   Injectable,
   NotFoundException,
   ConflictException,
   BadRequestException,
+  ForbiddenException,
   Logger,
 } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -156,6 +156,15 @@ export class StoresService {
     return map;
   }
 
+  private async getMerchantByUid(uid: string) {
+    const user = await this.prisma.user.findUnique({
+      where: { firebaseUid: uid },
+      include: { merchant: true },
+    });
+    if (!user?.merchant) throw new ForbiddenException('Merchant not found');
+    return user.merchant;
+  }
+
   // ============================================
   // PUBLIC
   // ============================================
@@ -207,6 +216,85 @@ export class StoresService {
 
     const locationsMap = await this.getLocationsMap([id]);
     return { ...merchant, location: locationsMap[id] || null };
+  }
+
+  // ============================================
+  // MERCHANT (Self)
+  // ============================================
+
+  async merchantGetMe(uid: string) {
+    const user = await this.prisma.user.findUnique({
+      where: { firebaseUid: uid },
+      include: {
+        merchant: {
+          include: {
+            masterCategory: true,
+            subCategories: true,
+          },
+        },
+      },
+    });
+    if (!user?.merchant) throw new ForbiddenException('Merchant not found');
+    const merchant = user.merchant;
+    const locationsMap = await this.getLocationsMap([merchant.id]);
+    return {
+      ...merchant,
+      location: locationsMap[merchant.id] || null,
+    };
+  }
+
+  async merchantUpdateLocation(
+    uid: string,
+    data: { lat: number; lng: number; address?: string },
+  ) {
+    const merchant = await this.getMerchantByUid(uid);
+
+    const lat = Number(data?.lat);
+    const lng = Number(data?.lng);
+
+    if (!Number.isFinite(lat) || lat < -90 || lat > 90) {
+      throw new BadRequestException('lat must be a number between -90 and 90');
+    }
+    if (!Number.isFinite(lng) || lng < -180 || lng > 180) {
+      throw new BadRequestException('lng must be a number between -180 and 180');
+    }
+
+    let address: string | undefined;
+    if (data.address !== undefined) {
+      if (typeof data.address !== 'string' || !data.address.trim()) {
+        throw new BadRequestException('address must be a non-empty string');
+      }
+      address = data.address.trim();
+    }
+
+    await this.prisma.$transaction(async (tx) => {
+      if (address !== undefined) {
+        await tx.merchant.update({
+          where: { id: merchant.id },
+          data: { address },
+        });
+      }
+      await tx.$executeRaw`
+        UPDATE "Merchant"
+        SET location = ST_SetSRID(ST_MakePoint(${lng}::float, ${lat}::float), 4326)
+        WHERE id = ${merchant.id};
+      `;
+    });
+
+    const updated = await this.prisma.merchant.findUnique({
+      where: { id: merchant.id },
+      include: {
+        masterCategory: true,
+        subCategories: true,
+      },
+    });
+    if (!updated) throw new NotFoundException('Merchant not found');
+
+    const locationsMap = await this.getLocationsMap([merchant.id]);
+    return {
+      ...updated,
+      location: locationsMap[merchant.id] || null,
+    };
   }
 
   // ============================================
@@ -514,43 +602,4 @@ export class StoresService {
     if (!UUID_REGEX.test(id)) {
       throw new BadRequestException('Invalid store ID (must be UUID)');
     }
-    const merchant = await this.prisma.merchant.findUnique({
-      where: { id },
-      include: { user: true },
-    });
-    if (!merchant) throw new NotFoundException('Merchant not found');
-    if (!merchant.user?.firebaseUid) {
-      throw new BadRequestException('User has no Firebase UID');
-    }
-
-    // 3. Update Firebase password
-    try {
-      await this.firebaseService.auth().updateUser(merchant.user.firebaseUid, {
-        password: newPassword,
-      });
-    } catch (e: any) {
-      const code = e?.code || e?.errorInfo?.code || 'unknown';
-      this.logger.error(
-        `Firebase updateUser password failed for merchant ${id}: ${code} - ${e.message}`,
-        e.stack,
-      );
-      throw new BadRequestException(this.translateFirebaseError(e));
-    }
-
-    // 4. Revoke refresh tokens (invalidate old sessions)
-    try {
-      await this.firebaseService
-        .auth()
-        .revokeRefreshTokens(merchant.user.firebaseUid);
-    } catch (e: any) {
-      this.logger.warn(
-        `Revoke refresh tokens failed for merchant ${id}: ${e.message}`,
-      );
-      // Don't fail the whole request - password is already updated
-    }
-
-    return {
-      message: 'تم تحديث كلمة المرور بنجاح',
-    };
-  }
-}
+    const merchant
