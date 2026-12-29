@@ -275,28 +275,37 @@ export class StoresService {
       throw new BadRequestException('lng يجب أن يكون رقم بين -180 و 180');
     }
 
-    // 2. Get merchant
-    const { merchant } = await this.getMerchantByUid(uid);
-
-    // 3. Update address if provided
+    // 2. Validate address (optional, max 500)
+    let addressTrimmed: string | undefined;
     if (address !== undefined) {
       if (typeof address !== 'string' || !address.trim()) {
         throw new BadRequestException('address يجب أن يكون نص غير فارغ');
       }
+      addressTrimmed = address.trim();
+      if (addressTrimmed.length > 500) {
+        throw new BadRequestException('address يجب أن لا يتجاوز 500 حرف');
+      }
+    }
+
+    // 3. Get merchant
+    const { merchant } = await this.getMerchantByUid(uid);
+
+    // 4. Update address if provided
+    if (addressTrimmed !== undefined) {
       await this.prisma.merchant.update({
         where: { id: merchant.id },
-        data: { address: address.trim() },
+        data: { address: addressTrimmed },
       });
     }
 
-    // 4. Update PostGIS location
+    // 5. Update PostGIS location
     await this.prisma.$executeRaw`
       UPDATE "Merchant"
       SET location = ST_SetSRID(ST_MakePoint(${lng}::float, ${lat}::float), 4326)
       WHERE id = ${merchant.id};
     `;
 
-    // 5. Return updated full store
+    // 6. Return updated full store
     return this.merchantGetMe(uid);
   }
 
