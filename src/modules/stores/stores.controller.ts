@@ -8,6 +8,7 @@ import {
   Body,
   Param,
   Query,
+  Req,
   UseGuards,
 } from '@nestjs/common';
 import { StoresService } from './stores.service';
@@ -44,6 +45,45 @@ export class StoresController {
   @Get(':id')
   async findOne(@Param('id') id: string) {
     return this.storesService.findOnePublic(id);
+  }
+}
+
+// ============================================
+// MERCHANT (Self)
+// ============================================
+@Controller('merchant/store')
+@UseGuards(FirebaseAuthGuard, RolesGuard)
+@Roles(UserRole.MERCHANT)
+export class MerchantStoresController {
+  constructor(private readonly storesService: StoresService) {}
+
+  /**
+   * GET /merchant/store/me
+   * Returns the merchant's full store data (including location + address)
+   */
+  @Get('me')
+  async getMe(@Req() req: any) {
+    return this.storesService.merchantGetMe(req.user.uid);
+  }
+
+  /**
+   * PATCH /merchant/store/location
+   * Body: { lat, lng, address? }
+   * Updates PostGIS location + optional address (max 500 chars)
+   */
+  @Patch('location')
+  async updateLocation(
+    @Req() req: any,
+    @Body('lat') lat: number,
+    @Body('lng') lng: number,
+    @Body('address') address?: string,
+  ) {
+    return this.storesService.merchantUpdateLocation(
+      req.user.uid,
+      lat,
+      lng,
+      address,
+    );
   }
 }
 
