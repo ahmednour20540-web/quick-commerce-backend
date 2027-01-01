@@ -62,6 +62,9 @@ export class NotificationsController {
 export class AdminNotificationsController {
   constructor(private readonly notificationsService: NotificationsService) {}
 
+  /**
+   * POST /admin/notifications/send
+   */
   @Post('send')
   async send(
     @Body()
@@ -73,5 +76,14 @@ export class AdminNotificationsController {
     },
   ) {
     return this.notificationsService.adminSend(body);
+  }
+
+  /**
+   * GET /admin/notifications/fcm-status
+   * Diagnostic: counts users with/without fcmToken per role.
+   */
+  @Get('fcm-status')
+  async fcmStatus() {
+    return this.notificationsService.adminFcmStatus();
   }
 }
