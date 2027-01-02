@@ -9,6 +9,7 @@ import {
 import { PrismaService } from '../../prisma/prisma.service';
 import { FirebaseService } from '../../firebase/firebase.service';
 import { AdminRole, Prisma, StoreType, UserRole } from '@prisma/client';
+import { v2 as cloudinary } from 'cloudinary';
 
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -22,7 +23,13 @@ export class StoresService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly firebaseService: FirebaseService,
-  ) {}
+  ) {
+    cloudinary.config({
+      cloud_name: process.env.CLOUDINARY_CLOUD_NAME,
+      api_key: process.env.CLOUDINARY_API_KEY,
+      api_secret: process.env.CLOUDINARY_API_SECRET,
+    });
+  }
 
   // ============================================
   // Helpers
@@ -49,6 +56,27 @@ export class StoresService {
       'auth/user-not-found': 'المستخدم غير موجود في Firebase',
     };
     return map[code] || `فشل إنشاء حساب التاجر: ${e?.message || 'خطأ غير معروف'}`;
+  }
+
+  private validateGalleryPhotos(photos: any): string[] | undefined {
+    if (photos === undefined) return undefined;
+    if (photos === null) return [];
+    if (!Array.isArray(photos)) {
+      throw new BadRequestException('galleryPhotos يجب أن يكون مصفوفة');
+    }
+    if (photos.length > 5) {
+      throw new BadRequestException('أقصى عدد للصور 5');
+    }
+    const cleaned: string[] = [];
+    for (const url of photos) {
+      if (typeof url !== 'string' || !url.trim()) {
+        throw new BadRequestException(
+          'كل صورة يجب أن تكون رابط URL صالح (نص غير فارغ)',
+        );
+      }
+      cleaned.push(url.trim());
+    }
+    return cleaned;
   }
 
   private normalizeInput(data: any) {
@@ -168,6 +196,43 @@ export class StoresService {
   }
 
   // ============================================
+  // IMAGE UPLOAD (Admin)
+  // ============================================
+
+  /**
+   * Upload a store image (logo / cover / gallery) to Cloudinary.
+   * Max dimension 1200px, auto quality.
+   * Returns { url } only.
+   */
+  async uploadStoreImage(file: any) {
+    if (!file) {
+      throw new BadRequestException('No file provided');
+    }
+    try {
+      const result: any = await new Promise((resolve, reject) => {
+        const uploadStream = cloudinary.uploader.upload_stream(
+          {
+            folder: 'stores',
+            resource_type: 'image',
+            transformation: [
+              { width: 1200, height: 1200, crop: 'limit', quality: 'auto' },
+            ],
+          },
+          (error, result) => (error ? reject(error) : resolve(result)),
+        );
+        uploadStream.end(file.buffer);
+      });
+
+      return {
+        url: result.secure_url,
+      };
+    } catch (error: any) {
+      this.logger.error(`Store image upload failed: ${error.message}`);
+      throw new BadRequestException('Failed to upload store image');
+    }
+  }
+
+  // ============================================
   // PUBLIC
   // ============================================
 
@@ -175,6 +240,7 @@ export class StoresService {
     return this.prisma.$queryRaw`
       SELECT
         m.id, m."storeName", m."storeType", m."logoUrl", m."coverImageUrl",
+        m."galleryPhotos",
         m."brandColorHex", m.description, m.address, m.rating,
         m."isOpen", m."deliveryFee", m."minOrderAmount",
         m."estimatedPrepTimeMinutes", m."deliveryRadiusKm", m."masterCategoryId",
@@ -258,7 +324,6 @@ export class StoresService {
     rawLng: any,
     address?: string,
   ) {
-    // 1. Validate lat/lng
     if (
       rawLat === undefined ||
       rawLat === null ||
@@ -276,7 +341,6 @@ export class StoresService {
       throw new BadRequestException('lng يجب أن يكون رقم بين -180 و 180');
     }
 
-    // 2. Validate address (optional, max 500)
     let addressTrimmed: string | undefined;
     if (address !== undefined) {
       if (typeof address !== 'string' || !address.trim()) {
@@ -288,10 +352,8 @@ export class StoresService {
       }
     }
 
-    // 3. Get merchant
     const { merchant } = await this.getMerchantByUid(uid);
 
-    // 4. Update address if provided
     if (addressTrimmed !== undefined) {
       await this.prisma.merchant.update({
         where: { id: merchant.id },
@@ -299,14 +361,12 @@ export class StoresService {
       });
     }
 
-    // 5. Update PostGIS location
     await this.prisma.$executeRaw`
       UPDATE "Merchant"
       SET location = ST_SetSRID(ST_MakePoint(${lng}::float, ${lat}::float), 4326)
       WHERE id = ${merchant.id};
     `;
 
-    // 6. Return updated full store
     return this.merchantGetMe(uid);
   }
 
@@ -333,6 +393,8 @@ export class StoresService {
       phone: m.user?.phone,
       email: m.user?.email,
       location: locationsMap[m.id] || null,
+      lat: locationsMap[m.id]?.lat ?? null,
+      lng: locationsMap[m.id]?.lng ?? null,
     }));
   }
 
@@ -357,6 +419,8 @@ export class StoresService {
       phone: merchant.user?.phone,
       email: merchant.user?.email,
       location: locationsMap[id] || null,
+      lat: locationsMap[id]?.lat ?? null,
+      lng: locationsMap[id]?.lng ?? null,
     };
   }
 
@@ -364,6 +428,8 @@ export class StoresService {
     const data = this.normalizeInput(rawData);
 
     this.validateCreateMerchant(data);
+
+    const galleryPhotos = this.validateGalleryPhotos(data.galleryPhotos);
 
     let existingUser: any = null;
     try {
@@ -440,6 +506,7 @@ export class StoresService {
             address: data.address,
             logoUrl: data.logoUrl,
             coverImageUrl: data.coverImageUrl,
+            galleryPhotos: galleryPhotos ?? [],
             brandColorHex: data.brandColorHex,
             description: data.description,
             workingHours: data.workingHours,
@@ -502,18 +569,48 @@ export class StoresService {
   async updateMerchant(id: string, data: any) {
     await this.findOneAdmin(id);
 
-    const { lat, lng, subCategoryIds, ...rest } = data;
+    const payload = data || {};
+    const { lat, lng, location, subCategoryIds, galleryPhotos, ...rest } = payload;
 
-    if (
-      rest.storeType &&
-      !['grocery', 'pharmacy', 'restaurant'].includes(rest.storeType)
-    ) {
+    const rawLat = lat !== undefined ? lat : location?.lat;
+    const rawLng = lng !== undefined ? lng : location?.lng;
+
+    if (rest.storeType && !['grocery', 'pharmacy', 'restaurant'].includes(rest.storeType)) {
       throw new BadRequestException(
         'storeType يجب أن يكون: grocery | pharmacy | restaurant',
       );
     }
 
-    const updateData: any = { ...rest };
+    const allowedScalarFields = [
+      'storeType',
+      'storeName',
+      'logoUrl',
+      'coverImageUrl',
+      'brandColorHex',
+      'description',
+      'isOpen',
+      'workingHours',
+      'minOrderAmount',
+      'deliveryFee',
+      'estimatedPrepTimeMinutes',
+      'deliveryRadiusKm',
+      'commissionRate',
+      'address',
+      'masterCategoryId',
+    ];
+
+    const updateData: any = {};
+    for (const key of allowedScalarFields) {
+      if (rest[key] !== undefined) {
+        updateData[key] = rest[key];
+      }
+    }
+
+    if (galleryPhotos !== undefined) {
+      const validated = this.validateGalleryPhotos(galleryPhotos);
+      updateData.galleryPhotos = validated ?? [];
+    }
+
     if (subCategoryIds !== undefined) {
       if (!Array.isArray(subCategoryIds)) {
         throw new BadRequestException('subCategoryIds يجب أن يكون مصفوفة');
@@ -543,22 +640,25 @@ export class StoresService {
       }
     }
 
-    if (lat !== undefined && lng !== undefined) {
+    if (rawLat !== undefined || rawLng !== undefined) {
+      if (rawLat === undefined || rawLng === undefined) {
+        throw new BadRequestException('lat و lng يجب إرسالهما معاً');
+      }
+      const latNum = Number(rawLat);
+      const lngNum = Number(rawLng);
       if (
-        typeof lat !== 'number' ||
-        typeof lng !== 'number' ||
-        isNaN(lat) ||
-        isNaN(lng) ||
-        lat < -90 ||
-        lat > 90 ||
-        lng < -180 ||
-        lng > 180
+        !Number.isFinite(latNum) ||
+        !Number.isFinite(lngNum) ||
+        latNum < -90 ||
+        latNum > 90 ||
+        lngNum < -180 ||
+        lngNum > 180
       ) {
         throw new BadRequestException('Invalid lat/lng');
       }
       await this.prisma.$executeRaw`
         UPDATE "Merchant"
-        SET location = ST_SetSRID(ST_MakePoint(${lng}::float, ${lat}::float), 4326)
+        SET location = ST_SetSRID(ST_MakePoint(${lngNum}::float, ${latNum}::float), 4326)
         WHERE id = ${id};
       `;
     }
@@ -596,14 +696,29 @@ export class StoresService {
     });
   }
 
-  /**
-   * Hard Delete — SUPER_ADMIN only
-   * Deletes merchant + all related records in one atomic transaction.
-   * Refuses if merchant has any Orders (financial/legal records).
-   * Deletes Firebase user (best-effort) + writes Audit Log.
-   */
+  async removeGalleryPhoto(id: string, index: number) {
+    await this.findOneAdmin(id);
+    if (!Number.isInteger(index) || index < 0) {
+      throw new BadRequestException('index يجب أن يكون رقم صحيح >= 0');
+    }
+    const merchant = await this.prisma.merchant.findUnique({
+      where: { id },
+      select: { galleryPhotos: true },
+    });
+    if (!merchant) throw new NotFoundException('Merchant not found');
+    const photos = merchant.galleryPhotos || [];
+    if (index >= photos.length) {
+      throw new NotFoundException('الصورة غير موجودة');
+    }
+    const next = photos.filter((_, i) => i !== index);
+    await this.prisma.merchant.update({
+      where: { id },
+      data: { galleryPhotos: next },
+    });
+    return this.findOneAdmin(id);
+  }
+
   async permanentDeleteMerchant(adminUid: string, id: string) {
-    // 1. Admin must be SUPER_ADMIN (defense-in-depth)
     const adminUser = await this.prisma.user.findUnique({
       where: { firebaseUid: adminUid },
       include: { admin: true },
@@ -616,12 +731,10 @@ export class StoresService {
     }
     const adminId = adminUser.admin.id;
 
-    // 2. Validate UUID
     if (!UUID_REGEX.test(id)) {
       throw new NotFoundException('المتجر غير موجود');
     }
 
-    // 3. Fetch merchant with user
     const merchant = await this.prisma.merchant.findUnique({
       where: { id },
       include: { user: true },
@@ -630,7 +743,6 @@ export class StoresService {
       throw new NotFoundException('المتجر غير موجود');
     }
 
-    // 4. Refuse if merchant has orders (protect financial/legal records)
     const ordersCount = await this.prisma.order.count({
       where: { merchantId: id },
     });
@@ -643,9 +755,7 @@ export class StoresService {
       });
     }
 
-    // 5. Atomic delete (FK-safe order)
     const result = await this.prisma.$transaction(async (tx) => {
-      // 5a. StoryViews (FK → Story)
       const stories = await tx.story.findMany({
         where: { merchantId: id },
         select: { id: true },
@@ -658,22 +768,18 @@ export class StoresService {
           })
         : { count: 0 };
 
-      // 5b. Stories (FK → Merchant)
       const storiesDel = await tx.story.deleteMany({
         where: { merchantId: id },
       });
 
-      // 5c. Favorites (FK → Merchant)
       const favoritesDel = await tx.favorite.deleteMany({
         where: { merchantId: id },
       });
 
-      // 5d. Ratings (FK → Merchant)
       const ratingsDel = await tx.rating.deleteMany({
         where: { merchantId: id },
       });
 
-      // 5e. PrescriptionItems (FK → Prescription) + Prescriptions (FK → Merchant)
       const prescriptions = await tx.prescription.findMany({
         where: { pharmacyId: id },
         select: { id: true },
@@ -690,31 +796,25 @@ export class StoresService {
         where: { pharmacyId: id },
       });
 
-      // 5f. StoreProducts (FK → Merchant)
       const storeProductsDel = await tx.storeProduct.deleteMany({
         where: { merchantId: id },
       });
 
-      // 5g. CategoryCommissions (FK → Merchant)
       const categoryCommissionsDel = await tx.categoryCommission.deleteMany({
         where: { merchantId: id },
       });
 
-      // 5h. Payouts (FK → Merchant)
       const payoutsDel = await tx.payout.deleteMany({
         where: { merchantId: id },
       });
 
-      // 5i. Merchant itself
       await tx.merchant.delete({ where: { id } });
 
-      // 5j. User's notifications + User record
       await tx.notification.deleteMany({
         where: { userId: merchant.userId },
       });
       await tx.user.delete({ where: { id: merchant.userId } });
 
-      // 5k. Audit Log (mandatory)
       await tx.auditLog.create({
         data: {
           adminId,
@@ -756,7 +856,6 @@ export class StoresService {
       };
     });
 
-    // 6. Delete Firebase user (best-effort, outside transaction)
     try {
       if (result.firebaseUid) {
         await this.firebaseService.auth().deleteUser(result.firebaseUid);
