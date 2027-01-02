@@ -10,7 +10,13 @@ import {
   Query,
   Req,
   UseGuards,
+  UseInterceptors,
+  UploadedFile,
+  ParseFilePipe,
+  MaxFileSizeValidator,
+  FileTypeValidator,
 } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
 import { StoresService } from './stores.service';
 import { StoreType, UserRole } from '@prisma/client';
 import { FirebaseAuthGuard } from '../../common/guards/firebase-auth.guard';
@@ -106,6 +112,31 @@ export class AdminStoresController {
   }
 
   /**
+   * POST /admin/stores/upload
+   * Upload a store image (logo / cover / gallery) → Cloudinary
+   * multipart/form-data, field name: "image"
+   * Max 5MB, formats: png/jpeg/jpg/webp
+   * Returns: { url: "https://..." }
+   */
+  @Post('upload')
+  @UseInterceptors(FileInterceptor('image'))
+  async uploadImage(
+    @UploadedFile(
+      new ParseFilePipe({
+        validators: [
+          new MaxFileSizeValidator({ maxSize: 5 * 1024 * 1024 }),
+          new FileTypeValidator({
+            fileType: '.(png|jpeg|jpg|webp)',
+          }),
+        ],
+      }),
+    )
+    file: Express.Multer.File,
+  ) {
+    return this.storesService.uploadStoreImage(file);
+  }
+
+  /**
    * GET /admin/stores/:id
    */
   @Get(':id')
@@ -115,6 +146,8 @@ export class AdminStoresController {
 
   /**
    * POST /admin/stores
+   * Body: { email, password, phone, name, storeType, storeName, address, lat, lng,
+   *         logoUrl?, coverImageUrl?, galleryPhotos?[0..5], ... }
    */
   @Post()
   async createMerchant(@Body() data: any) {
@@ -163,10 +196,20 @@ export class AdminStoresController {
   }
 
   /**
+   * DELETE /admin/stores/:id/photos/:index
+   * Remove a gallery photo by index (0-based)
+   */
+  @Delete(':id/photos/:index')
+  async removeGalleryPhoto(
+    @Param('id') id: string,
+    @Param('index') index: string,
+  ) {
+    return this.storesService.removeGalleryPhoto(id, parseInt(index, 10));
+  }
+
+  /**
    * DELETE /admin/stores/:id/permanent
-   * Hard Delete — SUPER_ADMIN only (defense-in-depth via service).
-   * Deletes merchant + related records atomically.
-   * 409 MERCHANT_HAS_ORDERS if any order exists.
+   * Hard Delete — SUPER_ADMIN only
    */
   @Delete(':id/permanent')
   async permanentDeleteMerchant(@Req() req: any, @Param('id') id: string) {
