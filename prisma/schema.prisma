@@ -158,9 +158,9 @@ model Admin {
   createdAt DateTime  @default(now())
   updatedAt DateTime  @updatedAt
 
-  settlements     Settlement[]
+  settlements      Settlement[]
   processedPayouts Payout[]     @relation("ProcessedPayouts")
-  auditLogs       AuditLog[]
+  auditLogs        AuditLog[]
 }
 
 model Customer {
@@ -171,15 +171,15 @@ model Customer {
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
 
-  orders            Order[]
-  addresses         CustomerAddress[]
-  favorites         Favorite[]
-  favoriteCaptains  FavoriteCaptain[]
-  storyViews        StoryView[]
-  prescriptions     Prescription[]
-  ratings           Rating[]
-  disputes          Dispute[]
-  wallet            CustomerWallet?
+  orders           Order[]
+  addresses        CustomerAddress[]
+  favorites        Favorite[]
+  favoriteCaptains FavoriteCaptain[]
+  storyViews       StoryView[]
+  prescriptions    Prescription[]
+  ratings          Rating[]
+  disputes         Dispute[]
+  wallet           CustomerWallet?
 }
 
 model Merchant {
@@ -190,6 +190,7 @@ model Merchant {
   storeName                String
   logoUrl                  String?
   coverImageUrl            String?
+  galleryPhotos            String[]  @default([])
   brandColorHex            String?
   description              String?
   isOpen                   Boolean   @default(false)
@@ -659,14 +660,14 @@ model Terms {
 // ==========================================
 
 model CategoryCommission {
-  id             String      @id @default(uuid())
-  merchantId     String
-  merchant       Merchant    @relation(fields: [merchantId], references: [id])
-  subCategoryId  String
-  subCategory    SubCategory @relation(fields: [subCategoryId], references: [id])
-  percentage     Float
-  createdAt      DateTime    @default(now())
-  updatedAt      DateTime    @updatedAt
+  id            String      @id @default(uuid())
+  merchantId    String
+  merchant      Merchant    @relation(fields: [merchantId], references: [id])
+  subCategoryId String
+  subCategory   SubCategory @relation(fields: [subCategoryId], references: [id])
+  percentage    Float
+  createdAt     DateTime    @default(now())
+  updatedAt     DateTime    @updatedAt
 
   @@unique([merchantId, subCategoryId])
 }
