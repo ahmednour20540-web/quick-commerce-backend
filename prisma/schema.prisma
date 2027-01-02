@@ -581,6 +581,7 @@ model Banner {
   id         String    @id @default(uuid())
   imageUrl   String
   targetLink String?
+  placement  String    @default("ALL")
   isActive   Boolean   @default(true)
   startDate  DateTime?
   endDate    DateTime?
