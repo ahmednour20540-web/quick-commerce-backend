@@ -6,6 +6,7 @@ import {
   Delete,
   Body,
   Param,
+  Query,
   UseGuards,
   UseInterceptors,
   UploadedFile,
@@ -55,6 +56,7 @@ export class AdminBannersController {
     body: {
       imageUrl: string;
       targetLink?: string;
+      placement?: string;
       isActive?: boolean;
       startDate?: string;
       endDate?: string;
@@ -70,6 +72,7 @@ export class AdminBannersController {
     body: {
       imageUrl?: string;
       targetLink?: string | null;
+      placement?: string;
       isActive?: boolean;
       startDate?: string | null;
       endDate?: string | null;
@@ -88,8 +91,16 @@ export class AdminBannersController {
 export class PublicBannersController {
   constructor(private readonly bannersService: BannersService) {}
 
+  /**
+   * GET /banners?placement=HOME|STORE|EMPTY_CART|ALL (optional)
+   * - If placement omitted → all active banners (backward compatible)
+   * - If placement=HOME → returns HOME + ALL banners
+   * - If placement=STORE → returns STORE + ALL banners
+   * - If placement=EMPTY_CART → returns EMPTY_CART + ALL banners
+   * - If placement=ALL → returns all active banners (no filter)
+   */
   @Get()
-  async list() {
-    return this.bannersService.publicList();
+  async list(@Query('placement') placement?: string) {
+    return this.bannersService.publicList(placement);
   }
 }
